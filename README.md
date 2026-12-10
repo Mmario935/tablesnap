@@ -18,9 +18,10 @@
 Useful when an app, PDF or image shows a table you can't select or copy. TableSnap reads the screenshot with local OCR (Tesseract, nothing leaves your computer) and rebuilds the cells from the position of each word:
 
 - **Tables without lines** (query result grids, reports, dashboards): columns are found from the empty vertical gaps shared by the rows.
-- **Tables with grid lines** (Excel, PDFs): the lines are detected, removed before OCR and used as cell borders.
-- **Numeric columns**: typical OCR mix-ups are fixed (O→0, l→1, stray characters).
-- **Dark mode** screenshots are handled automatically.
+- **Tables with grid lines** (Excel, PDFs): the lines are detected, even faint ones, removed before OCR and used as cell borders.
+- **Any colours**: coloured header rows (white on green, black on orange, gradients), striped rows and dark mode. Every pixel is compared with its own local background.
+- **Numeric columns**: doubtful cells are read again with digits only, lost decimal points or thousands separators are restored from the column's format, and typical mix-ups are fixed (O→0, l→1).
+- **Spanish and English** text, including accents and ñ.
 
 | Platform | Status |
 | --- | --- |
@@ -43,7 +44,7 @@ cd tablesnap
 ```
 
 The installer:
-1. installs the missing system packages with `dnf` (asks for your password): `python3-gobject`, `gtk4`, `python3-pillow`, `python3-numpy`, `tesseract-libs`, `tesseract-langpack-eng`. No pip needed;
+1. installs the missing system packages with `dnf` (asks for your password): `python3-gobject`, `gtk4`, `python3-pillow`, `python3-numpy`, `tesseract-libs`, `tesseract-langpack-eng` and `tesseract-langpack-spa`. No pip needed;
 2. copies the app to `~/.local/share/tablesnap` and creates the `tablesnap` command in `~/.local/bin`;
 3. adds **TableSnap** and **TableSnap (from last screenshot)** to the app menu, with the app icon;
 4. with `--shortcut`, adds a GNOME keyboard shortcut. With `--clipboard`, the shortcut reads your last screenshot. Without it, the shortcut opens the capture tool.
@@ -58,7 +59,7 @@ Needs [Homebrew](https://brew.sh). Then:
 ./install.sh
 ```
 
-The installer runs `brew install python gtk4 pygobject3 adwaita-icon-theme tesseract numpy pillow`. The first time, this can take several minutes. It then creates **TableSnap.app** in `~/Applications` and the `tablesnap` command. The first capture asks for **Screen Recording** permission (System Settings → Privacy & Security). On macOS the table is copied as tab-separated text, which Excel, Numbers and Google Sheets split into cells.
+The installer runs `brew install python gtk4 pygobject3 adwaita-icon-theme tesseract numpy pillow`. The first time, this can take several minutes. For Spanish accents, also run `brew install tesseract-lang` (all languages, large download). It then creates **TableSnap.app** in `~/Applications` and the `tablesnap` command. The first capture asks for **Screen Recording** permission (System Settings → Privacy & Security). On macOS the table is copied as tab-separated text, which Excel, Numbers and Google Sheets split into cells.
 
 After installing, on either system, you can delete the cloned folder.
 
@@ -78,7 +79,7 @@ After installing, on either system, you can delete the cloned folder.
 - `tablesnap --clipboard` (alias `--last`): read the last screenshot saved in the last 10 minutes, or else the image in the clipboard.
 - `tablesnap --file shot.png`: open an existing image.
 - `tablesnap --file shot.png --print`: print the table as TSV in the terminal, without a window.
-- `tablesnap --lang eng+spa`: OCR in several languages. Install the language pack first: `sudo dnf install tesseract-langpack-spa` on Linux, or `brew install tesseract-lang` on macOS.
+- `tablesnap --lang eng`: choose the OCR languages. The default is Spanish + English when both are installed. Other languages need their pack, e.g. `sudo dnf install tesseract-langpack-por` (Linux) or `brew install tesseract-lang` (macOS).
 - `tablesnap --version`: print the installed version.
 
 On Linux, Google Sheets and LibreOffice paste the HTML version of the table, and Excel and other apps paste the tab-separated text. Either way, every value lands in its own cell.
@@ -110,11 +111,16 @@ System packages (Tesseract, GTK…) are kept.
 ## Development
 
 ```sh
-python3 -m unittest -v                                  # tests (the OCR test needs Tesseract)
+python3 -m unittest -v                                  # tests (the OCR tests need Tesseract)
 python3 -m tablesnap --file tests/fixtures/simple.png --print
+python3 tools/bench.py                                  # accuracy on 60 synthetic tables
+python3 tools/bench.py -n 0 --real cases.json -v        # accuracy on your own screenshots
 ```
 
-- `tablesnap/ocr.py`: image preprocessing (grayscale, dark mode, grid-line removal, upscaling) and OCR through the system `libtesseract` via ctypes. Low-confidence words are read again on their own.
+Run the benchmark before and after any change to the OCR or the table rebuilding: it is how every setting in
+`tablesnap/ocr.py` was chosen.
+
+- `tablesnap/ocr.py`: image preprocessing (local-background contrast, row separators, grid-line removal, upscaling to a target text height) and OCR through the system `libtesseract` via ctypes. Low-confidence words and numeric cells are read again on their own.
 - `tablesnap/table.py`: rebuilds rows and columns, and exports TSV and HTML.
 - `tablesnap/app.py`: GTK 4 window, screenshots (xdg-desktop-portal on Linux, `screencapture` on macOS) and clipboard.
 - `data/icons/`: the logo (`tablesnap.png`) and the icons built from it with `python3 tools/make_icons.py`.
@@ -128,6 +134,7 @@ python3 -m tablesnap --file tests/fixtures/simple.png --print
 ## Limitations
 
 - Merged cells or cells with several lines of text may end up in a neighbouring cell. Fix them in the window before copying.
+- Very small text (under about 12 px) can still lose accents or mix up similar characters. Zoom in before taking the screenshot when you can.
 - macOS support is new and less tested than Linux. There is no global keyboard shortcut on macOS yet.
 
 ## License

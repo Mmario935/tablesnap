@@ -11,17 +11,30 @@ from .ocr import Word
 
 GRID_JUNK = re.compile(r'^[|_\-=~.,:;\'"`]+$')
 NUMERIC = re.compile(r'^[-+(]?[$%]?\d[\d,.\s]*%?\)?$')
+PLACEHOLDERS = {'-', '\u2013', '\u2014'}              # an empty value shown as a dash is real content
+EDGE_JUNK_START = '|\u00a1!\u2018\u2019\'`_\u2014~='   # left behind by cell borders: | ¡ ! ‘ ’ ' ` _ — ~ =
+EDGE_JUNK_END = '|\u2018\u2019\'`_\u2014~='
 
 
 def _clean_words(words):
+    if not words:
+        return []
+    h = median(w.height for w in words if w.text.strip()) if any(w.text.strip() for w in words) else 0
     out = []
     for w in words:
         t = w.text.strip()
-        if not t or GRID_JUNK.match(t) and w.conf < 60:
-            continue          # grid lines / separators read as | or _
-        if w.conf < 0:
+        if not t or w.conf < 0:
             continue
-        w.text = t.strip('|').strip() or t
+        if GRID_JUNK.match(t) and t not in PLACEHOLDERS and w.conf < 80:
+            continue          # grid lines / separators read as | or _
+        if w.height < 0.65 * h and w.conf < 80 and t not in PLACEHOLDERS:
+            continue          # icons (e.g. spreadsheet filter buttons) read as tiny letters
+        if w.conf < 30 and not NUMERIC.match(t):
+            continue          # noise
+        cleaned = t.lstrip(EDGE_JUNK_START).rstrip(EDGE_JUNK_END) if not NUMERIC.match(t) else t
+        w.text = cleaned or t
+        if not cleaned and w.conf < 80 and t not in PLACEHOLDERS:
+            continue
         out.append(w)
     return out
 
@@ -104,11 +117,13 @@ def _assign(value, bands):
     return min(range(len(bands)), key=lambda i: abs(value - (bands[i][0] + bands[i][1]) / 2))
 
 
-def _grid_table(words, grid, h):
+def _grid_cells(words, grid, h):
+    """Cells (lists of words) from the grid lines; rows and columns that are empty everywhere are dropped."""
     W, H = grid['size']
     cols = _bands(grid['v'], W, min_width=0.8 * h)
-    if len(grid['h']) >= 2:
-        rows_b = _bands(grid['h'], H, min_width=0.6 * h)
+    hlines = grid.get('h_sep') or grid['h']
+    if len(hlines) >= 2:
+        rows_b = _bands(hlines, H, min_width=0.6 * h)
         row_of = lambda w: _assign(w.cy, rows_b)
         nrows = len(rows_b)
     else:
@@ -119,35 +134,21 @@ def _grid_table(words, grid, h):
     cells = [[[] for _ in cols] for _ in range(nrows)]
     for w in words:
         cells[row_of(w)][_assign(w.left + w.width / 2, cols)].append(w)
-    table = []
-    for r in cells:
-        if not any(r):
-            continue
-        out = []
-        for c in r:
-            lines = group_rows(c) if c else []
-            out.append(' '.join(w.text for line in lines for w in line))
-        table.append(out)
-    # drop columns that are empty in every row (margins)
-    keep = [j for j in range(len(cols)) if any(r[j] for r in table)]
-    return [[r[j] for j in keep] for r in table]
+    cells = [r for r in cells if any(r)]
+    keep = [j for j in range(len(cols)) if any(r[j] for r in cells)]
+    return [[r[j] for j in keep] for r in cells]
 
 
-def build_table(words, grid=None):
-    words = _clean_words(words)
-    if not words:
-        return []
-    h = median(w.height for w in words)
-    if grid and len(grid['v']) >= 2:
-        return fix_numeric_columns(_grid_table(words, grid, h))
+def _gap_cells(words, h):
+    """Cells (lists of words) from the empty vertical gaps shared by the rows."""
     rows = group_rows(words)
     rows_segs = [_segments(r, gap=0.9 * h) for r in rows]
     n = len(rows_segs)
     tolerance = int(0.12 * n) if n >= 8 else 0      # allow a header cell to cross a column gap
     cols = _column_bounds(rows_segs, min_gap=max(2, 0.6 * h), tolerance=tolerance)
     if not cols:
-        return [[' '.join(s['text'] for s in r)] for r in rows_segs]
-    table = []
+        return [[[w for s in r for w in s['words']]] for r in rows_segs]
+    out = []
     for r in rows_segs:
         cells = [[] for _ in cols]
         for s in r:
@@ -156,16 +157,131 @@ def build_table(words, grid=None):
             if overlaps[best] <= 0:   # outside every column: nearest one
                 cx = (s['left'] + s['right']) / 2
                 best = min(range(len(cols)), key=lambda i: abs(cx - (cols[i][0] + cols[i][1]) / 2))
-            cells[best].append(s['text'])
-        table.append([' '.join(c) for c in cells])
+            cells[best].extend(s['words'])
+        out.append(cells)
+    return out
+
+
+def build_cells(words, grid=None):
+    """Rows of cells, each cell the list of its words."""
+    words = _clean_words(words)
+    if not words:
+        return []
+    h = median(w.height for w in words)
+    if grid and len(grid['v']) >= 2:
+        cells = _grid_cells(words, grid, h)
+        if cells and max(len(r) for r in cells) >= 2:   # only the outer border: find columns by the gaps instead
+            return cells
+    return _gap_cells(words, h)
+
+
+def cell_text(cell):
+    return ' '.join(w.text for line in group_rows(cell) for w in line) if cell else ''
+
+
+LONE_SYMBOL = re.compile(r'^[|\u00a1!\'\u2018\u2019`_~=\u2013\u2014\u2022\u00b7]\s+(?=[^\d\s])|(?<=\w)\s+[|\'\u2018\u2019`_~=\u2013\u2014\u2022\u00b7]$')
+
+
+def _clean_cell(text):
+    """Drop a lone symbol at the start or end of a cell with real content ('\u2014 P\u00e9rez', 'Texto |')."""
+    return LONE_SYMBOL.sub('', text).strip() if len(text) > 2 else text
+
+
+def build_table(words, grid=None, reread=None):
+    """Rebuild the table as rows of strings.
+
+    `reread(box, numeric=True) -> (text, conf)` (optional) reads a cell again restricted to number characters;
+    it is used for doubtful cells of numeric columns.
+    """
+    cells = build_cells(words, grid)
+    # a first or last row made only of dashes or bars is a stray mark at the edge of the screenshot
+    dashy = lambda row: all(not c or all(w.text in PLACEHOLDERS or GRID_JUNK.match(w.text) for w in c) for c in row)
+    while cells and dashy(cells[0]):
+        cells = cells[1:]
+    while cells and dashy(cells[-1]):
+        cells = cells[:-1]
+    table = [[_clean_cell(cell_text(c)) for c in row] for row in cells]
+    if reread:
+        _reread_numbers(table, cells, reread)
     return fix_numeric_columns(table)
+
+
+def _numeric_columns(table):
+    ncol = max((len(r) for r in table), default=0)
+    for j in range(ncol):
+        vals = [r[j] for r in table[1:] if j < len(r) and r[j]]
+        if len(vals) >= 3 and sum(bool(NUMERIC.match(v)) for v in vals) >= 0.6 * len(vals):
+            yield j
+
+
+def _reread_numbers(table, cells, reread):
+    """Read again, with digits only, the cells of numeric columns that do not look like a number or are unsure."""
+    for j in _numeric_columns(table):
+        for i in range(1, len(table)):      # row 0 is usually the header
+            if j >= len(table[i]) or not table[i][j] or j >= len(cells[i]) or not cells[i][j]:
+                continue
+            text, ws = table[i][j], cells[i][j]
+            conf = min(w.conf for w in ws)
+            looks_number = bool(NUMERIC.match(text)) and ' ' not in text   # "67 005 0" is a broken number
+            if looks_number and conf >= 60:
+                continue
+            box = (min(w.left for w in ws), min(w.top for w in ws), max(w.right for w in ws), max(w.bottom for w in ws))
+            new, new_conf = reread(box)
+            new = new.replace(' ', '')
+            if not NUMERIC.match(new):
+                continue
+            if looks_number and new_conf <= conf:
+                continue
+            if not re.search(r'\d', text) and new_conf < 70:
+                continue          # a real word in a numeric column ("Total", "N/A") stays unless clearly a number
+            table[i][j] = new
 
 
 _DIGIT_FIX = str.maketrans({'O': '0', 'o': '0', 'D': '0', 'l': '1', 'I': '1', '|': '1', 'S': '5', 'B': '8'})
 
 
+NUM_PARTS = re.compile(r'^([-+(]?[$]?)([\d.,]+)(%?\)?)$')
+
+
+def _number_format(v):
+    """('dec', sep, k) for 17.5 / 3,25; ('thou', sep) for 1.234.567 / 1,234; ('int',) for 42; None otherwise."""
+    m = NUM_PARTS.match(v)
+    if not m:
+        return None
+    body = m.group(2)
+    if re.fullmatch(r'\d+', body):
+        return ('int',)
+    m2 = re.fullmatch(r'\d{1,3}(([.,])\d{3})+', body)
+    if m2 and not re.fullmatch(r'\d+[.,]\d{3}', body):   # 1.234.567 (two groups) is surely thousands
+        return ('thou', m2.group(2))
+    m3 = re.fullmatch(r'\d+([.,])(\d+)', body)
+    if m3:
+        return ('dec', m3.group(1), len(m3.group(2)))
+    m4 = re.fullmatch(r'\d{1,3}(?:([.,])\d{3})+([.,])(\d+)', body)     # 1,234.56
+    if m4 and m4.group(1) != m4.group(2):
+        return ('thou+dec', m4.group(1), m4.group(2), len(m4.group(3)))
+    return None
+
+
+def _apply_format(v, fmt):
+    """Re-insert lost separators in `v` (digits only) following the column format, or None."""
+    m = NUM_PARTS.match(v)
+    if not m or not re.fullmatch(r'\d+', m.group(2)):
+        return None
+    pre, digits, post = m.groups()
+    if fmt[0] == 'dec' and len(digits) > fmt[2]:
+        return f'{pre}{digits[:-fmt[2]]}{fmt[1]}{digits[-fmt[2]:]}{post}'
+    if fmt[0] == 'thou' and len(digits) > 3:
+        groups = []
+        while digits:
+            groups.insert(0, digits[-3:])
+            digits = digits[:-3]
+        return pre + fmt[1].join(groups) + post
+    return None
+
+
 def fix_numeric_columns(table):
-    """In columns that are mostly numbers, fix typical OCR letter/digit confusions."""
+    """In columns that are mostly numbers, fix typical OCR letter/digit confusions and lost separators."""
     if not table:
         return table
     ncol = max(len(r) for r in table)
@@ -184,6 +300,24 @@ def fix_numeric_columns(table):
                 kept = re.sub(r'[^\d,.\-+%()$]', '', fixed)
                 if kept and len(fixed) - len(kept) <= 1 and NUMERIC.match(kept):
                     r[j] = kept   # one stray character (e.g. 5s -> 5)
+        # a dot or comma the OCR missed (78.4 -> 784): restore it when the rest of the column agrees on a format
+        formats = [_number_format(r[j]) for r in table if j < len(r) and r[j]]
+        known = [f for f in formats if f and f[0] != 'int']
+        if len(known) < 3:
+            continue
+        ambiguous = lambda f: f[0] == 'dec' and f[2] == 3      # 1.234: a decimal or a thousand
+        firm = [f for f in known if not ambiguous(f)]
+        if not firm:
+            continue
+        best = max(set(firm), key=firm.count)
+        agree = sum(f == best or (ambiguous(f) and best[0] == 'thou' and best[1] == f[1]) for f in known)
+        if agree < 0.8 * len(known) or best[0] not in ('dec', 'thou'):
+            continue
+        for r in table:
+            if j < len(r) and r[j] and _number_format(r[j]) == ('int',):
+                fixed = _apply_format(r[j], best)
+                if fixed:
+                    r[j] = fixed
     return table
 
 

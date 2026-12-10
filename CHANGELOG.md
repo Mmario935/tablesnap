@@ -3,6 +3,27 @@
 All notable changes to TableSnap are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-10
+
+Much better recognition of characters and numbers, especially in spreadsheet-style tables.
+On a benchmark of 60 unseen synthetic tables, correct cells went from 75.0% to 94.4% and numbers from 89.7% to 96.0%;
+on real Excel and Hue screenshots, from 63.9% to 99.6% of cells (with the Spanish language pack).
+
+### Added
+- Spanish OCR: the installer adds `tesseract-langpack-spa`, and Spanish + English is the default when installed
+  (accents and ñ are read correctly).
+- Numbers in numeric columns that look wrong are read again with digits only.
+- Lost decimal points and thousands separators are restored from the column's format (78.4 read as 784).
+- `tools/bench.py`: accuracy benchmark with synthetic and real screenshots.
+
+### Fixed
+- Coloured header rows (white on green, black on orange, two-tone gradients), striped rows and dark mode:
+  every pixel is now compared with its own local background instead of one global light/dark decision.
+- Tables with only an outer border were read as a single column.
+- A header row merged with the first row when the line between them was faint.
+- Stray characters (`7`, `|`, `—`, `¡`, `'`, ...) left by cell borders and spreadsheet filter buttons.
+- Text upscaling now adapts to the text size (better on HiDPI screenshots).
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
@@ -22,5 +43,6 @@ All notable changes to TableSnap are documented here. The format follows
 - First release: screenshot a table on Linux (GNOME) and copy it as rows and columns (HTML + TSV).
 - Per-user installer with `dnf` dependency check, menu entries and optional GNOME shortcut; uninstaller.
 
+[0.3.0]: https://github.com/Mmario935/tablesnap/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Mmario935/tablesnap/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Mmario935/tablesnap/releases/tag/v0.1.0

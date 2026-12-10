@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 TESSDATA_DIRS = ['/usr/share/tesseract/tessdata', '/usr/share/tessdata', '/usr/share/tesseract-ocr/5/tessdata',
                  '/usr/share/tesseract-ocr/4.00/tessdata', '/usr/local/share/tessdata',
@@ -91,6 +91,13 @@ def available_languages():
     return sorted(os.path.basename(p)[:-12] for p in glob.glob(os.path.join(_tessdata(), '*.traineddata')))
 
 
+def default_language():
+    """Spanish + English (or whichever of them is installed), plus Arabic when its language pack is installed."""
+    langs = available_languages()
+    order = [l for l in ('spa', 'eng', 'ara') if l in langs] or langs[:1]   # spa+eng reads best (tools/bench.py)
+    return '+'.join(order)
+
+
 def _runs(ink):
     """Longest run of True along axis 0, for every column."""
     run = np.zeros(ink.shape[1], dtype=np.int32)
@@ -112,36 +119,139 @@ def _group(positions):
     return [tuple(l) for l in lines]
 
 
-def find_grid(gray: Image.Image):
-    """Detect table grid lines (vertical and horizontal) in a light-background grayscale image."""
-    a = np.asarray(gray, dtype=np.int16)
-    bg = int(np.median(a))
-    ink = a < bg - 25
+def find_grid(ink: np.ndarray):
+    """Detect table grid lines (vertical and horizontal) in a boolean ink map."""
     H, W = ink.shape
     v = _group(np.nonzero(_runs(ink) >= max(12, 0.5 * H))[0])
     h = _group(np.nonzero(_runs(ink.T) >= max(12, 0.5 * W))[0])
-    return {'v': v, 'h': h, 'bg': bg, 'size': (W, H)}
+    return {'v': v, 'h': h, 'size': (W, H)}
+
+
+def _background_samples(rgb: np.ndarray, window=28):
+    """Coarse background map: median colour of pixels sampled every `window // 7` px, over `window` px."""
+    h, w, _ = rgb.shape
+    f = max(1, window // 7)
+    hs, ws = -(-h // f), -(-w // f)
+    small = Image.fromarray(rgb).resize((ws, hs), Image.NEAREST)
+    bands = [b.filter(ImageFilter.MedianFilter(7)) for b in small.split()]
+    return np.asarray(Image.merge('RGB', bands)).astype(np.int16), f
+
+
+def _band_contrast(rgb: np.ndarray):
+    """Contrast of each pixel against the background of one horizontal band (see contrast_map)."""
+    h, w, _ = rgb.shape
+    px = rgb.astype(np.int16)
+    if h < 7:                                    # a thin band: one background colour
+        bg = np.median(px.reshape(-1, 3), axis=0)
+        return np.abs(px - bg).max(axis=2).astype(np.float32)
+    small, f = _background_samples(rgb)
+    hs, ws, _ = small.shape
+    pad = np.pad(small, ((0, 0), (1, 1), (0, 0)), mode='edge')
+    best = None
+    for dx in (-1, 0, 1):
+        cand = pad[:, 1 + dx:1 + dx + ws]
+        up = cand.repeat(f, axis=0).repeat(f, axis=1)[:h, :w]
+        d = np.abs(px - up).max(axis=2)
+        best = d if best is None else np.minimum(best, d)
+    return best.astype(np.float32)
+
+
+def contrast_map(rgb: np.ndarray, separators=None):
+    """How much each pixel differs from its background (0 = background).
+
+    The image is cut into horizontal bands where the background colour changes across the table (header row,
+    striped rows) and each band gets its own background estimate, so a white row never bleeds into a coloured
+    header next to it. Inside a band, a pixel is compared with the background just left, right and at its
+    position, choosing the closest: at a vertical colour edge (a coloured column) this avoids grey halos.
+    """
+    h = rgb.shape[0]
+    if separators is None:
+        separators = row_separators(rgb)
+    cuts = [0] + [int((a + b) / 2) + 1 for a, b in separators] + [h]
+    out = np.zeros(rgb.shape[:2], np.float32)
+    for y0, y1 in zip(cuts, cuts[1:]):
+        if y1 > y0:
+            out[y0:y1] = _band_contrast(rgb[y0:y1])
+    return out
+
+
+def row_separators(rgb: np.ndarray, min_fraction=0.6, step=30):
+    """Rows where the background colour changes across most of the width (coloured header, striped rows).
+
+    A change that runs through text (a two-tone header behind its titles) is not a separator: a real one has
+    a row free of text on each side.
+    """
+    a = rgb.astype(np.int16)
+    H = a.shape[0]
+    if H < 5:
+        return []
+    diff = np.abs(a[3:] - a[:-3]).max(axis=2) > step          # compares row y-1 with y+2
+    candidates = np.nonzero(diff.mean(axis=1) >= min_fraction)[0] + 1
+    if not len(candidates):
+        return []
+    med = np.median(a, axis=1, keepdims=True)
+    busy = (np.abs(a - med).max(axis=2) > 40).mean(axis=1)       # share of a row that is not background
+    clean = lambda ys: any(busy[y] < 0.03 for y in ys if 0 <= y < H)
+    ys = [y for y in candidates if clean(range(y - 4, y - 1)) and clean(range(y + 3, y + 6))]
+    return _group(ys)
+
+
+def normalize(img: Image.Image, floor=30):
+    """Return (text image, line ink map, row separators): dark text on white whatever the colours.
+
+    Every pixel is compared with its local background, so dark mode, coloured header rows (white on green,
+    black on orange...), striped rows and buttons all become black text on white. Differences below `floor`
+    (background estimation noise where the background colour changes) are dropped.
+    """
+    rgb = np.asarray(img.convert('RGB'))
+    seps = row_separators(rgb)
+    contrast = contrast_map(rgb, seps)
+    lines = contrast > 25
+    text = np.clip(contrast - floor, 0, None)
+    ink = text[text > 10]
+    strength = max(60.0, float(np.percentile(ink, 90))) if ink.size else 255.0
+    g = 255 - np.clip(text * (255 / strength), 0, 255)
+    return Image.fromarray(g.astype(np.uint8)), lines, seps
 
 
 def prepare(img: Image.Image):
-    """Grayscale, dark-mode inversion, grid-line removal and upscaling for OCR."""
-    g = ImageOps.grayscale(img.convert('RGB'))
-    hist = g.histogram()
-    if sum(hist[:96]) > sum(hist[160:]):      # dark theme: make text dark on light
-        g = ImageOps.invert(g)
-    grid = find_grid(g)
+    """Contrast normalisation, grid-line removal and upscaling for OCR."""
+    g, lines, row_seps = normalize(img)
+    grid = find_grid(lines)
+    # background colour changes also separate rows (used to split rows, not erased from the image)
+    grid['h_sep'] = sorted(set(grid['h']) | set(row_seps))
     if grid['v'] or grid['h']:
         a = np.asarray(g).copy()
         for x0, x1 in grid['v']:
-            a[:, max(0, x0 - 1):x1 + 2] = grid['bg']
+            a[:, max(0, x0 - 1):x1 + 2] = 255
         for y0, y1 in grid['h']:
-            a[max(0, y0 - 1):y1 + 2, :] = grid['bg']
+            a[max(0, y0 - 1):y1 + 2, :] = 255
         g = Image.fromarray(a)
-    g = ImageOps.autocontrast(g, cutoff=1)
-    scale = 3 if max(g.size) < 2500 else 2 if max(g.size) < 4000 else 1
+    # Tesseract reads best when lines of text are about TARGET_LINE_HEIGHT px tall: scale to that
+    h = text_line_height(g)
+    scale = min(4.0, max(1.0, TARGET_LINE_HEIGHT / h)) if h else 2.0
     if scale > 1:
-        g = g.resize((g.width * scale, g.height * scale), Image.LANCZOS)
+        g = g.resize((round(g.width * scale), round(g.height * scale)), Image.LANCZOS)
     return g, scale, grid
+
+
+TARGET_LINE_HEIGHT = 26   # px; chosen with tools/bench.py
+
+
+def text_line_height(g: Image.Image):
+    """Median height of the bands of rows that contain text (0 if none)."""
+    rows = (np.asarray(g) < 128).sum(axis=1) > 0
+    runs, n = [], 0
+    for r in rows:
+        if r:
+            n += 1
+        elif n:
+            runs.append(n)
+            n = 0
+    if n:
+        runs.append(n)
+    runs = [r for r in runs if r >= 4]
+    return float(np.median(runs)) if runs else 0.0
 
 
 def _text(lib, ptr):
@@ -166,6 +276,7 @@ def ocr_words(img: Image.Image, lang='eng', psm=6, retry_below=70):
     try:
         if lib.TessBaseAPIInit3(h, _tessdata().encode(), lang.encode()) != 0:
             raise RuntimeError(f'Could not load OCR language {lang!r}')
+        lib.TessBaseAPISetVariable(h, b'debug_file', os.devnull.encode())   # no statistics on the terminal
         lib.TessBaseAPISetPageSegMode(h, psm)
         lib.TessBaseAPISetVariable(h, b'preserve_interword_spaces', b'1')
         data = g.tobytes()
@@ -177,19 +288,83 @@ def ocr_words(img: Image.Image, lang='eng', psm=6, retry_below=70):
             f = line.split('\t')
             if len(f) < 12 or f[0] != '5' or not f[11].strip():
                 continue
-            raw.append(([int(x) for x in f[6:10]], float(f[10].replace(',', '.')), f[11].strip()))
+            raw.append(([int(x) for x in f[6:10]], float(f[10].replace(',', '.')), f[11].strip(), tuple(f[1:5])))
+        # typical top/bottom of each text line, to trim words that swallowed a stray mark above or below
+        by_line = {}
+        for (l, t, w, hh), _, _, key in raw:
+            by_line.setdefault(key, []).append((t, t + hh, hh))
+        line_band = {k: (float(np.median([a for a, _, _ in v])), float(np.median([b for _, b, _ in v])),
+                         float(np.median([c for _, _, c in v]))) for k, v in by_line.items()}
+        all_h = float(np.median([hh for (_, _, _, hh), _, _, _ in raw])) if raw else 0
         # second pass on doubtful words
         lib.TessBaseAPISetPageSegMode(h, 8)
-        for (l, t, w, hh), conf, text in raw:
+        for (l, t, w, hh), conf, text, key in raw:
             if conf < retry_below:
                 pad = max(4, hh // 3)
-                lib.TessBaseAPISetRectangle(h, max(0, l - pad), max(0, t - pad), w + 2 * pad, hh + 2 * pad)
+                top, bottom = t, t + hh
+                lt, lb, lh = line_band[key]
+                ref = min(lh, all_h) if all_h else lh
+                if ref and hh > 1.3 * ref:        # taller than its line: keep only the line's band
+                    band_top, band_bottom = (lt, lb) if lh <= 1.3 * all_h else (bottom - all_h * 1.1, bottom)
+                    top, bottom = max(t, int(band_top)), min(t + hh, int(band_bottom))
+                    pad = max(4, (bottom - top) // 3)
+                lib.TessBaseAPISetRectangle(h, max(0, l - pad), max(0, top - pad), w + 2 * pad, bottom - top + 2 * pad)
                 new = _text(lib, lib.TessBaseAPIGetUTF8Text(h)).strip()
                 new_conf = float(lib.TessBaseAPIMeanTextConf(h))
                 if new and new_conf > conf:
                     text, conf = new, new_conf
+                    if (top, bottom) != (t, t + hh):
+                        t, hh = top, bottom - top
             words.append(Word(l / scale, t / scale, w / scale, hh / scale, conf, text))
     finally:
         lib.TessBaseAPIEnd(h)
         lib.TessBaseAPIDelete(h)
+    grid['prepared'], grid['scale'] = g, scale
     return words, grid
+
+
+NUMBER_CHARS = b'0123456789.,-+%$()\xe2\x82\xac'     # digits, separators, signs, %, $, (), euro
+
+
+class CellReader:
+    """Reads a box of an already prepared image again (for doubtful cells). Use as a context manager."""
+
+    def __init__(self, prepared: Image.Image, scale: float, lang='eng'):
+        self.g, self.scale, self.lang, self.h = prepared, scale, lang, None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.h is not None:
+            lib = _api()
+            lib.TessBaseAPIEnd(self.h)
+            lib.TessBaseAPIDelete(self.h)
+            self.h = None
+
+    def _handle(self):
+        if self.h is None:
+            import locale
+            locale.setlocale(locale.LC_NUMERIC, 'C')
+            lib = _api()
+            self.h = lib.TessBaseAPICreate()
+            if lib.TessBaseAPIInit3(self.h, _tessdata().encode(), self.lang.encode()) != 0:
+                raise RuntimeError(f'Could not load OCR language {self.lang!r}')
+            self._data = self.g.tobytes()
+            lib.TessBaseAPISetImage(self.h, self._data, self.g.width, self.g.height, 1, self.g.width)
+            lib.TessBaseAPISetSourceResolution(self.h, 300)
+            lib.TessBaseAPISetVariable(self.h, b'debug_file', os.devnull.encode())
+            lib.TessBaseAPISetPageSegMode(self.h, 7)        # a single line of text
+        return self.h
+
+    def __call__(self, box, numeric=True):
+        """box = (left, top, right, bottom) in original image coordinates. Returns (text, confidence)."""
+        lib, h = _api(), self._handle()
+        lib.TessBaseAPISetVariable(h, b'tessedit_char_whitelist', NUMBER_CHARS if numeric else b'')
+        l, t, r, b = (v * self.scale for v in box)
+        pad = max(4, (b - t) / 3)
+        x0, y0 = max(0, int(l - pad)), max(0, int(t - pad))
+        x1, y1 = min(self.g.width, int(r + pad)), min(self.g.height, int(b + pad))
+        lib.TessBaseAPISetRectangle(h, x0, y0, x1 - x0, y1 - y0)
+        text = _text(lib, lib.TessBaseAPIGetUTF8Text(h)).strip()
+        return text, float(lib.TessBaseAPIMeanTextConf(h))

@@ -29,6 +29,18 @@ class NumericFixTest(unittest.TestCase):
         table = [['a', '10'], ['b', '2O'], ['c', '7'], ['d', '15']]
         self.assertEqual([r[1] for r in fix_numeric_columns(table)], ['10', '20', '7', '15'])
 
+    def test_lost_decimal_point(self):
+        table = [['x'], ['17.5'], ['9.5'], ['784'], ['12.0'], ['44.1%'], ['441%']]
+        self.assertEqual([r[0] for r in fix_numeric_columns(table)], ['x', '17.5', '9.5', '78.4', '12.0', '44.1%', '44.1%'])
+
+    def test_lost_thousands_separator(self):
+        table = [['1.234.567'], ['8250291'], ['12.345'], ['7.000.001']]
+        self.assertEqual(fix_numeric_columns(table)[1][0], '8.250.291')
+
+    def test_integers_untouched(self):
+        table = [['10'], ['12'], ['1.5'], ['784'], ['2.5']]
+        self.assertEqual(fix_numeric_columns([r[:] for r in table]), table)
+
     def test_text_column_untouched(self):
         table = [['Oslo'], ['Lima'], ['Bern']]
         self.assertEqual(fix_numeric_columns([r[:] for r in table]), table)

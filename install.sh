@@ -103,7 +103,7 @@ EOF
 
 # ====================================================================== Linux
 install_linux() {
-    PACKAGES=(python3 python3-gobject gtk4 python3-pillow python3-numpy tesseract-libs tesseract-langpack-eng)
+    PACKAGES=(python3 python3-gobject gtk4 python3-pillow python3-numpy tesseract-libs tesseract-langpack-eng tesseract-langpack-spa)
     if [ "$DEPS" = 1 ]; then
         if command -v rpm >/dev/null && command -v dnf >/dev/null; then
             MISSING=()

@@ -16,8 +16,8 @@ def main():
     p.add_argument('--keep-screenshot', action='store_true', help='do not delete the temporary screenshot')
     a = p.parse_args()
     if a.lang is None:
-        from .ocr import available_languages
-        a.lang = 'eng+ara' if 'ara' in available_languages() else 'eng'
+        from .ocr import default_language
+        a.lang = default_language()
 
     if a.print:
         if not a.file:
