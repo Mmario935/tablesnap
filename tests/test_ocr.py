@@ -1,9 +1,11 @@
-"""End-to-end: render a table image, read it with the system libtesseract, rebuild the table."""
+"""End-to-end: read a table image with the system libtesseract and rebuild the table."""
+import pathlib
 import unittest
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageOps
 
-ROWS = [('Product', 'Units', 'Price'), ('Apples', '120', '3.50'), ('Bananas', '45', '1.25'), ('Cherries', '8', '12.00')]
+FIXTURES = pathlib.Path(__file__).parent / 'fixtures'
+ROWS = [['Product', 'Units', 'Price'], ['Apples', '120', '3.50'], ['Bananas', '45', '1.25'], ['Cherries', '8', '12.00']]
 
 try:
     from tablesnap.ocr import _api, _tessdata
@@ -13,26 +15,23 @@ except Exception:  # no libtesseract / language data on this machine
     OCR = False
 
 
-def render():
-    font = ImageFont.load_default(size=20)
-    img = Image.new('RGB', (460, 150), 'white')
-    d = ImageDraw.Draw(img)
-    for i, row in enumerate(ROWS):
-        for j, cell in enumerate(row):
-            d.text((15 + 150 * j, 12 + 32 * i), cell, fill='black', font=font)
-    return img
-
-
 @unittest.skipUnless(OCR, 'libtesseract with English data is not installed')
 class OcrTest(unittest.TestCase):
+    # a stored image, so every platform reads the same pixels (font rendering differs between systems)
+    def load(self):
+        return Image.open(FIXTURES / 'prices.png').convert('RGB')
+
     def test_light_table(self):
         from tablesnap import image_to_table
-        self.assertEqual(image_to_table(render()), [list(r) for r in ROWS])
+        self.assertEqual(image_to_table(self.load()), ROWS)
 
     def test_dark_mode_table(self):
-        from PIL import ImageOps
         from tablesnap import image_to_table
-        self.assertEqual(image_to_table(ImageOps.invert(render())), [list(r) for r in ROWS])
+        self.assertEqual(image_to_table(ImageOps.invert(self.load())), ROWS)
+
+    def test_simple_fixture(self):
+        from tablesnap import image_to_table
+        self.assertEqual(image_to_table(Image.open(FIXTURES / 'simple.png')), [['Name', 'Qty'], ['Apple', '3']])
 
 
 if __name__ == '__main__':
