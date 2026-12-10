@@ -25,7 +25,18 @@ jobs:
         run: brew install tesseract
       - run: pip install pillow numpy
       - name: Tests
-        run: python -m unittest -v
+        shell: bash
+        run: |
+          set +e
+          python -m unittest -v > test.log 2>&1
+          status=$?
+          cat test.log
+          if [ $status -ne 0 ]; then
+            # show the failure in the run summary (readable without opening the log)
+            msg=$(grep -v ' \.\.\. ok$' test.log | tail -c 4000 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Tests failed on ${{ runner.os }}::$msg"
+          fi
+          exit $status
       - name: CLI
         run: python -m tablesnap --version
       - name: Shell scripts
