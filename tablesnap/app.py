@@ -2,6 +2,9 @@
 import os
 import random
 import string
+import subprocess
+import sys
+import tempfile
 import threading
 from urllib.parse import unquote, urlparse
 
@@ -12,10 +15,14 @@ gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from . import image_to_table  # noqa: E402
+from . import __version__, image_to_table  # noqa: E402
 from .table import to_html, to_tsv  # noqa: E402
 
 APP_ID = 'io.github.tablesnap'
+WEBSITE = 'https://github.com/Mmario935/tablesnap'
+MACOS = sys.platform == 'darwin'
+# icons: installed next to the package (installer) or in data/icons (running from the repo)
+ICON_DIRS = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), d) for d in ('icons', 'data/icons')]
 CACHE = os.path.join(os.path.expanduser('~'), '.cache', 'tablesnap')
 
 
@@ -32,6 +39,13 @@ CSS = b"""
 
 
 def screenshot_dirs():
+    if MACOS:   # Cmd+Shift+4 saves to the Desktop unless another folder was chosen in the Screenshot app
+        try:
+            loc = subprocess.run(['defaults', 'read', 'com.apple.screencapture', 'location'],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            loc = ''
+        return [os.path.expanduser(loc)] * bool(loc) + [os.path.expanduser('~/Desktop')]
     pics = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or os.path.expanduser('~/Pictures')
     return [os.path.join(pics, d) for d in ('Capturas de pantalla', 'Screenshots')] + [pics]
 
@@ -77,6 +91,23 @@ def portal_screenshot(callback):
              GLib.VariantType('(o)'), Gio.DBusCallFlags.NONE, -1, None, on_called)
 
 
+def macos_screenshot(callback):
+    """Interactive area screenshot with the macOS `screencapture` tool. callback(path or None, error or None)."""
+    path = os.path.join(tempfile.gettempdir(), f'tablesnap-{os.getpid()}.png')
+
+    def work():
+        if os.path.exists(path):
+            os.remove(path)
+        try:
+            subprocess.run(['screencapture', '-i', '-x', path], check=False)
+            ok = os.path.exists(path) and os.path.getsize(path) > 0
+            GLib.idle_add(callback, path if ok else None, None)   # no file: the user pressed Esc
+        except OSError as ex:
+            GLib.idle_add(callback, None, f'Screenshot failed: {ex}')
+
+    threading.Thread(target=work, daemon=True).start()
+
+
 class TableSnap(Gtk.Application):
     def __init__(self, image=None, lang='eng', keep_screenshot=False, clipboard=False):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
@@ -93,6 +124,11 @@ class TableSnap(Gtk.Application):
         provider.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        for d in ICON_DIRS:
+            if os.path.isdir(d):
+                theme.add_search_path(d)
+        Gtk.Window.set_default_icon_name(APP_ID)
         win = Gtk.ApplicationWindow(application=self, title='TableSnap')
         win.set_default_size(900, 520)
         header = Gtk.HeaderBar()
@@ -108,6 +144,9 @@ class TableSnap(Gtk.Application):
         paste_btn.connect('clicked', self._from_clipboard)
         header.pack_start(paste_btn)
 
+        about_btn = Gtk.Button(icon_name='help-about-symbolic', tooltip_text='About TableSnap')
+        about_btn.connect('clicked', self._about)
+        header.pack_end(about_btn)
         copy_btn = Gtk.Button(label='Copy table')
         copy_btn.add_css_class('suggested-action')
         copy_btn.connect('clicked', lambda *_: self.copy())
@@ -153,11 +192,14 @@ class TableSnap(Gtk.Application):
         if not table:
             return
         tsv, html = to_tsv(table), to_html(table)
-        content = Gdk.ContentProvider.new_union([
-            Gdk.ContentProvider.new_for_bytes('text/html', GLib.Bytes.new(html.encode())),
-            Gdk.ContentProvider.new_for_value(tsv),
-        ])
-        ok = Gdk.Display.get_default().get_clipboard().set_content(content)
+        if MACOS:   # tab-separated text: Excel, Numbers and Google Sheets split it into cells
+            ok = subprocess.run(['pbcopy'], input=tsv.encode(), env={**os.environ, 'LC_CTYPE': 'UTF-8'}).returncode == 0
+        else:
+            content = Gdk.ContentProvider.new_union([
+                Gdk.ContentProvider.new_for_bytes('text/html', GLib.Bytes.new(html.encode())),
+                Gdk.ContentProvider.new_for_value(tsv),
+            ])
+            ok = Gdk.Display.get_default().get_clipboard().set_content(content)
         log(f'copy: {len(table)} rows, set_content={ok}')
         ncol = max(len(r) for r in table)
         self.status.set_text(f'Copied: {len(table)} rows x {ncol} columns. Paste it in your spreadsheet (Ctrl+V). '
@@ -168,7 +210,7 @@ class TableSnap(Gtk.Application):
         if self.win:
             self.win.set_visible(False)
         # small delay so the window is gone before the screenshot UI opens
-        GLib.timeout_add(250, lambda: (portal_screenshot(self._on_screenshot), False)[1])
+        GLib.timeout_add(250, lambda: ((macos_screenshot if MACOS else portal_screenshot)(self._on_screenshot), False)[1])
 
     def _on_screenshot(self, path, err=None):
         self.release()
@@ -184,7 +226,8 @@ class TableSnap(Gtk.Application):
             else:
                 self.quit()
             return
-        self._process(path)   # never delete: the portal saves into the same folder as your own screenshots
+        # never delete on Linux: the portal saves into the same folder as your own screenshots
+        self._process(path, delete=MACOS and not self.keep_screenshot)
 
     def _process(self, path_or_image, delete=False):
         self.win.present()
@@ -258,6 +301,11 @@ class TableSnap(Gtk.Application):
             self._process(Image.open(io.BytesIO(png)))
 
         cb.read_texture_async(None, done)
+
+    def _about(self, *_):
+        Gtk.AboutDialog(transient_for=self.win, modal=True, program_name='TableSnap', version=__version__,
+                        logo_icon_name=APP_ID, website=WEBSITE, license_type=Gtk.License.MIT_X11,
+                        comments='Screenshot a table and paste it as rows and columns.').present()
 
     # ---------------------------------------------------------------- lifecycle
     def do_activate(self):

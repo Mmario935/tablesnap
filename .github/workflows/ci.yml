@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Tesseract (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libtesseract5 tesseract-ocr-eng
+      - name: Install Tesseract (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tesseract
+      - run: pip install pillow numpy
+      - name: Tests
+        run: python -m unittest -v
+      - name: CLI
+        run: python -m tablesnap --version
+      - name: Shell scripts
+        run: bash -n install.sh && bash -n uninstall.sh
+
+  macos-install:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install with the real installer (Homebrew dependencies)
+        run: ./install.sh
+      - name: Check the installed app
+        run: |
+          tablesnap --version
+          test -x "$HOME/Applications/TableSnap.app/Contents/MacOS/TableSnap"
+          plutil -lint "$HOME/Applications/TableSnap.app/Contents/Info.plist"
+          tablesnap --file tests/fixtures/simple.png --print | tee /tmp/out.tsv
+          printf 'Name\tQty\nApple\t3\n' | diff - /tmp/out.tsv
+      - name: Uninstall
+        run: ./uninstall.sh && test ! -e "$HOME/Applications/TableSnap.app"

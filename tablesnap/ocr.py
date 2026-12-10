@@ -3,13 +3,16 @@ import ctypes
 import ctypes.util
 import glob
 import os
+import sys
 from dataclasses import dataclass
 
 import numpy as np
 from PIL import Image, ImageOps
 
 TESSDATA_DIRS = ['/usr/share/tesseract/tessdata', '/usr/share/tessdata', '/usr/share/tesseract-ocr/5/tessdata',
-                 '/usr/share/tesseract-ocr/4.00/tessdata', '/usr/local/share/tessdata']
+                 '/usr/share/tesseract-ocr/4.00/tessdata', '/usr/local/share/tessdata',
+                 '/opt/homebrew/share/tessdata']                      # macOS (Homebrew)
+INSTALL_HINT = 'brew install tesseract' if sys.platform == 'darwin' else 'sudo dnf install tesseract-libs tesseract-langpack-eng'
 
 
 @dataclass
@@ -36,14 +39,15 @@ class Word:
 
 def _load_lib():
     names = [ctypes.util.find_library('tesseract')] + sorted(glob.glob('/usr/lib64/libtesseract.so*')) \
-        + sorted(glob.glob('/usr/lib/libtesseract.so*')) + sorted(glob.glob('/usr/lib/*/libtesseract.so*'))
+        + sorted(glob.glob('/usr/lib/libtesseract.so*')) + sorted(glob.glob('/usr/lib/*/libtesseract.so*')) \
+        + sorted(glob.glob('/opt/homebrew/lib/libtesseract*.dylib')) + sorted(glob.glob('/usr/local/lib/libtesseract*.dylib'))
     for n in names:
         if n:
             try:
                 return ctypes.CDLL(n)
             except OSError:
                 pass
-    raise RuntimeError('libtesseract not found. Install it with: sudo dnf install tesseract')
+    raise RuntimeError(f'libtesseract not found. Install it with: {INSTALL_HINT}')
 
 
 _lib = None
@@ -80,7 +84,7 @@ def _tessdata():
     for d in ([env] if env else []) + TESSDATA_DIRS:
         if d and glob.glob(os.path.join(d, '*.traineddata')):
             return d
-    raise RuntimeError('No tessdata found. Install a language pack, e.g.: sudo dnf install tesseract-langpack-eng')
+    raise RuntimeError(f'No tessdata found. Install a language pack with: {INSTALL_HINT}')
 
 
 def available_languages():

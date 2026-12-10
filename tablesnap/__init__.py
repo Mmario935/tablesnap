@@ -4,7 +4,7 @@ from PIL import Image
 from .ocr import ocr_words
 from .table import build_table, to_html, to_tsv
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'
 
 
 def image_to_table(img: Image.Image, lang='eng'):

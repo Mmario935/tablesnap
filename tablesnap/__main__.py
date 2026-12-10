@@ -1,6 +1,8 @@
 import argparse
 import sys
 
+from . import __version__
+
 
 def main():
     p = argparse.ArgumentParser(prog='tablesnap',
@@ -10,6 +12,7 @@ def main():
     p.add_argument('--lang', default=None, help='OCR languages, e.g. eng or eng+spa (default: eng, plus ara if installed)')
     p.add_argument('--clipboard', '--last', dest='clipboard', action='store_true',
                    help='read the last screenshot taken with Super+Shift+S or PrtSc (recent file or clipboard)')
+    p.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     p.add_argument('--keep-screenshot', action='store_true', help='do not delete the temporary screenshot')
     a = p.parse_args()
     if a.lang is None:
