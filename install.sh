@@ -36,6 +36,10 @@ copy_app() {  # destination folder: package + icons
     mkdir -p "$1/icons"
     cp -R "$SRC/data/icons/hicolor" "$1/icons/"
     find "$1" -name '__pycache__' -type d -prune -exec rm -rf {} +
+    # started as a script, Python looks for the package next to it: never in the current folder
+    printf '%s\n' 'import os, sys' \
+        'sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))' \
+        'from tablesnap.__main__ import main' 'sys.exit(main())' > "$1/run_tablesnap.py"
 }
 
 # ====================================================================== macOS
@@ -46,9 +50,17 @@ install_macos() {
     fi
     BREW="$(brew --prefix)"
     if [ "$DEPS" = 1 ]; then
-        echo "Installing dependencies with Homebrew (this can take a while the first time)..."
-        brew install python gtk4 pygobject3 adwaita-icon-theme tesseract numpy pillow \
-            || echo "Homebrew reported a problem; checking whether the dependencies work anyway..."
+        echo "Checking Homebrew packages (installing the missing ones can take a while the first time)..."
+        MISSING=""
+        for f in pygobject3 gtk4 adwaita-icon-theme tesseract numpy pillow; do   # pygobject3 brings python
+            brew list --formula "$f" >/dev/null 2>&1 || MISSING="$MISSING $f"
+        done
+        if [ -n "$MISSING" ]; then
+            # shellcheck disable=SC2086
+            brew install $MISSING || echo "Homebrew reported a problem; checking whether the dependencies work anyway..."
+        else
+            echo "Homebrew packages: OK"
+        fi
     fi
 
     PY=""
@@ -66,7 +78,7 @@ install_macos() {
     copy_app "$DATA"
 
     LAUNCH="#!/bin/sh
-PYTHONPATH=\"$DATA\${PYTHONPATH:+:\$PYTHONPATH}\" exec \"$PY\" -m tablesnap \"\$@\""
+exec \"$PY\" \"$DATA/run_tablesnap.py\" \"\$@\""
     printf '%s\n' "$LAUNCH" > "$BREW/bin/tablesnap"
     chmod +x "$BREW/bin/tablesnap"
 
@@ -110,7 +122,12 @@ install_linux() {
             for p in "${PACKAGES[@]}"; do rpm -q "$p" >/dev/null 2>&1 || MISSING+=("$p"); done
             if [ ${#MISSING[@]} -gt 0 ]; then
                 echo "Installing missing packages: ${MISSING[*]}"
-                sudo dnf install -y "${MISSING[@]}"
+                # no terminal (update from the app window): ask for the password with the desktop's dialog
+                if [ ! -t 0 ] && command -v pkexec >/dev/null; then
+                    pkexec dnf install -y "${MISSING[@]}"
+                else
+                    sudo dnf install -y "${MISSING[@]}"
+                fi
             else
                 echo "System packages: OK"
             fi
@@ -133,7 +150,7 @@ install_linux() {
 
     cat > "$BIN/tablesnap" <<EOF
 #!/bin/sh
-PYTHONPATH="$APP_DIR\${PYTHONPATH:+:\$PYTHONPATH}" exec /usr/bin/python3 -m tablesnap "\$@"
+exec /usr/bin/python3 "$APP_DIR/run_tablesnap.py" "\$@"
 EOF
     chmod +x "$BIN/tablesnap"
 

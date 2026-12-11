@@ -11,8 +11,11 @@ from PIL import Image, ImageFilter, ImageOps
 
 TESSDATA_DIRS = ['/usr/share/tesseract/tessdata', '/usr/share/tessdata', '/usr/share/tesseract-ocr/5/tessdata',
                  '/usr/share/tesseract-ocr/4.00/tessdata', '/usr/local/share/tessdata',
-                 '/opt/homebrew/share/tessdata']                      # macOS (Homebrew)
-INSTALL_HINT = 'brew install tesseract' if sys.platform == 'darwin' else 'sudo dnf install tesseract-libs tesseract-langpack-eng'
+                 '/opt/homebrew/share/tessdata',                      # macOS (Homebrew)
+                 os.path.join(sys.prefix, 'share', 'tessdata')]       # Windows (MSYS2: next to its Python)
+INSTALL_HINT = ('brew install tesseract' if sys.platform == 'darwin'
+                else 'run install.ps1 again' if sys.platform == 'win32'
+                else 'sudo dnf install tesseract-libs tesseract-langpack-eng')
 
 
 @dataclass
@@ -40,7 +43,8 @@ class Word:
 def _load_lib():
     names = [ctypes.util.find_library('tesseract')] + sorted(glob.glob('/usr/lib64/libtesseract.so*')) \
         + sorted(glob.glob('/usr/lib/libtesseract.so*')) + sorted(glob.glob('/usr/lib/*/libtesseract.so*')) \
-        + sorted(glob.glob('/opt/homebrew/lib/libtesseract*.dylib')) + sorted(glob.glob('/usr/local/lib/libtesseract*.dylib'))
+        + sorted(glob.glob('/opt/homebrew/lib/libtesseract*.dylib')) + sorted(glob.glob('/usr/local/lib/libtesseract*.dylib')) \
+        + sorted(glob.glob(os.path.join(sys.prefix, 'bin', 'libtesseract*.dll')))          # Windows (MSYS2)
     for n in names:
         if n:
             try:

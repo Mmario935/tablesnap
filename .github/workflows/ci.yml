@@ -59,3 +59,32 @@ jobs:
           printf 'Name\tQty\nApple\t3\n' | diff - /tmp/out.tsv
       - name: Uninstall
         run: ./uninstall.sh && test ! -e "$HOME/Applications/TableSnap.app"
+
+  windows-install:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install with the real installer (MSYS2 packages)
+        shell: pwsh
+        run: ./install.ps1
+      - name: Tests with the MSYS2 Python
+        shell: pwsh
+        run: C:/msys64/ucrt64/bin/python.exe -m unittest -v
+      - name: Check the installed app
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'TableSnap'
+          & "$app\tablesnap.cmd" --version
+          $out = (& "$app\tablesnap.cmd" --file tests/fixtures/simple.png --print) -join "`n"
+          Write-Host $out
+          if ($out -ne "Name`tQty`nApple`t3") { throw "unexpected table: $out" }
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'TableSnap.lnk'
+          if (-not (Test-Path $lnk)) { throw 'no Start menu entry' }
+      - name: Reinstall keeps working (what an update does)
+        shell: pwsh
+        run: ./install.ps1
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          ./uninstall.ps1
+          if (Test-Path (Join-Path $env:LOCALAPPDATA 'TableSnap')) { throw 'app folder still there' }

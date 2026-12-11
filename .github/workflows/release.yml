@@ -21,9 +21,16 @@ jobs:
           v=${GITHUB_REF_NAME#v}
           awk -v v="$v" '/^## \[/{p = index($0, "[" v "]") > 0; next} /^\[[0-9]/{p=0} p' CHANGELOG.md > notes.md
           cat notes.md
-      - name: Source archive
-        run: git archive --format=tar.gz --prefix="tablesnap-${GITHUB_REF_NAME#v}/" -o "tablesnap-${GITHUB_REF_NAME#v}.tar.gz" HEAD
+      - name: Source archives and checksums
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          git archive --format=tar.gz --prefix="tablesnap-$v/" -o "tablesnap-$v.tar.gz" HEAD
+          git archive --format=zip --prefix="tablesnap-$v/" -o "tablesnap-$v.zip" HEAD
+          sha256sum "tablesnap-$v.tar.gz" "tablesnap-$v.zip" > SHA256SUMS
+          cat SHA256SUMS
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --title "TableSnap ${GITHUB_REF_NAME#v}" --notes-file notes.md tablesnap-*.tar.gz
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "TableSnap ${GITHUB_REF_NAME#v}" --notes-file notes.md \
+            tablesnap-*.tar.gz tablesnap-*.zip SHA256SUMS

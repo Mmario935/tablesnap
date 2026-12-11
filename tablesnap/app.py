@@ -21,6 +21,7 @@ from .table import to_html, to_tsv  # noqa: E402
 APP_ID = 'io.github.tablesnap'
 WEBSITE = 'https://github.com/Mmario935/tablesnap'
 MACOS = sys.platform == 'darwin'
+WINDOWS = sys.platform == 'win32'
 # icons: installed next to the package (installer) or in data/icons (running from the repo)
 ICON_DIRS = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), d) for d in ('icons', 'data/icons')]
 CACHE = os.path.join(os.path.expanduser('~'), '.cache', 'tablesnap')
@@ -48,6 +49,16 @@ def screenshot_dirs():
         return [os.path.expanduser(loc)] * bool(loc) + [os.path.expanduser('~/Desktop')]
     pics = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or os.path.expanduser('~/Pictures')
     return [os.path.join(pics, d) for d in ('Capturas de pantalla', 'Screenshots')] + [pics]
+
+
+def clipboard_image():
+    """The image in the clipboard, read with Pillow (Windows and macOS), or None."""
+    try:
+        from PIL import ImageGrab
+        img = ImageGrab.grabclipboard()
+    except Exception:  # no image support on this system
+        return None
+    return img if isinstance(img, Image.Image) else None
 
 
 def latest_screenshot(max_age=600):
@@ -108,6 +119,37 @@ def macos_screenshot(callback):
     threading.Thread(target=work, daemon=True).start()
 
 
+def windows_screenshot(callback, timeout=90):
+    """Open the Windows snipping overlay (same as Win+Shift+S) and wait for the snip to reach the clipboard.
+
+    callback(path or None, error or None). No new image within `timeout` seconds means the snip was cancelled.
+    """
+    import time
+
+    def fingerprint(img):
+        return None if img is None else (img.size, img.tobytes()[:4096])
+
+    def work():
+        before = fingerprint(clipboard_image())
+        try:
+            os.startfile('ms-screenclip:')
+        except OSError as ex:
+            GLib.idle_add(callback, None, f'Could not open the Windows snipping tool: {ex}')
+            return
+        end = time.time() + timeout
+        while time.time() < end:
+            time.sleep(0.3)
+            img = clipboard_image()
+            if img is not None and fingerprint(img) != before:
+                path = os.path.join(tempfile.gettempdir(), f'tablesnap-{os.getpid()}.png')
+                img.save(path)
+                GLib.idle_add(callback, path, None)
+                return
+        GLib.idle_add(callback, None, None)
+
+    threading.Thread(target=work, daemon=True).start()
+
+
 class TableSnap(Gtk.Application):
     def __init__(self, image=None, lang='eng', keep_screenshot=False, clipboard=False):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
@@ -144,9 +186,14 @@ class TableSnap(Gtk.Application):
         paste_btn.connect('clicked', self._from_clipboard)
         header.pack_start(paste_btn)
 
-        about_btn = Gtk.Button(icon_name='help-about-symbolic', tooltip_text='About TableSnap')
-        about_btn.connect('clicked', self._about)
-        header.pack_end(about_btn)
+        for name, handler in (('check-updates', self._check_updates), ('about', self._about)):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect('activate', handler)
+            self.add_action(action)
+        menu = Gio.Menu()
+        menu.append('Check for updates\u2026', 'app.check-updates')
+        menu.append('About TableSnap', 'app.about')
+        header.pack_end(Gtk.MenuButton(icon_name='open-menu-symbolic', menu_model=menu, tooltip_text='Settings'))
         copy_btn = Gtk.Button(label='Copy table')
         copy_btn.add_css_class('suggested-action')
         copy_btn.connect('clicked', lambda *_: self.copy())
@@ -210,7 +257,8 @@ class TableSnap(Gtk.Application):
         if self.win:
             self.win.set_visible(False)
         # small delay so the window is gone before the screenshot UI opens
-        GLib.timeout_add(250, lambda: ((macos_screenshot if MACOS else portal_screenshot)(self._on_screenshot), False)[1])
+        grab = macos_screenshot if MACOS else windows_screenshot if WINDOWS else portal_screenshot
+        GLib.timeout_add(250, lambda: (grab(self._on_screenshot), False)[1])
 
     def _on_screenshot(self, path, err=None):
         self.release()
@@ -227,7 +275,7 @@ class TableSnap(Gtk.Application):
                 self.quit()
             return
         # never delete on Linux: the portal saves into the same folder as your own screenshots
-        self._process(path, delete=MACOS and not self.keep_screenshot)
+        self._process(path, delete=(MACOS or WINDOWS) and not self.keep_screenshot)
 
     def _process(self, path_or_image, delete=False):
         self.win.present()
@@ -285,6 +333,13 @@ class TableSnap(Gtk.Application):
         dlg.open(self.win, None, done)
 
     def _from_clipboard(self, *_):
+        if WINDOWS:
+            img = clipboard_image()
+            if img is None:
+                self.status.set_text('The clipboard has no image.')
+            else:
+                self._process(img)
+            return
         cb = Gdk.Display.get_default().get_clipboard()
 
         def done(c, res):
@@ -306,6 +361,104 @@ class TableSnap(Gtk.Application):
         Gtk.AboutDialog(transient_for=self.win, modal=True, program_name='TableSnap', version=__version__,
                         logo_icon_name=APP_ID, website=WEBSITE, license_type=Gtk.License.MIT_X11,
                         comments='Screenshot a table and paste it as rows and columns.').present()
+
+    # ---------------------------------------------------------------- updates (only when the user asks)
+    def _alert(self, message, detail='', buttons=None, on_choice=None):
+        dlg = Gtk.AlertDialog(message=message, detail=detail, modal=True)
+        if not buttons:
+            dlg.show(self.win)
+            return
+        dlg.set_buttons(buttons)
+        dlg.set_cancel_button(0)
+        dlg.set_default_button(0)
+
+        def done(d, res):
+            try:
+                choice = d.choose_finish(res)
+            except GLib.Error:      # closed with Esc
+                choice = 0
+            if on_choice:
+                on_choice(choice)
+
+        dlg.choose(self.win, None, done)
+
+    def _set_updates_enabled(self, enabled):
+        self.lookup_action('check-updates').set_enabled(enabled)
+
+    def _check_updates(self, *_):
+        from . import updates
+        self._set_updates_enabled(False)
+        self.status.set_text('Checking for updates...')
+
+        def work():
+            try:
+                rel, err = updates.latest_release(), None
+            except updates.UpdateError as ex:
+                rel, err = None, str(ex)
+            GLib.idle_add(self._update_checked, rel, err)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_checked(self, rel, err):
+        from . import updates
+        self._set_updates_enabled(True)
+        self.status.set_text('')
+        log(f'update check: {rel and rel["version"]} err={err}')
+        if err:
+            self._alert('Could not check for updates', err)
+        elif not updates.is_newer(rel['version']):
+            self._alert('TableSnap is up to date', f'You have the latest version, {__version__}.')
+        elif not updates.installed_copy():
+            self._alert(f'TableSnap {rel["version"]} is available',
+                        'This copy runs from a cloned folder, so it is not updated from here. '
+                        'Run "git pull" and the installer again.\n\n' + rel['url'])
+        else:
+            notes = rel['notes'][:900] + ('...' if len(rel['notes']) > 900 else '')
+            self._alert(f'Update to TableSnap {rel["version"]}?',
+                        f'You have version {__version__}. Changes:\n\n{notes}\n\n'
+                        'TableSnap will download the new version from GitHub, verify it and run its installer. '
+                        'If it needs new system packages, your system will ask for your password.',
+                        ['Not now', 'Update'], lambda choice: choice == 1 and self._install_update(rel))
+        return False
+
+    def _install_update(self, rel):
+        from . import updates
+        self._set_updates_enabled(False)
+
+        def progress(msg):
+            GLib.idle_add(self.status.set_text, msg)
+
+        def work():
+            try:
+                out, err = updates.install(rel, progress), None
+                log('update installed:\n' + out[-2000:])
+            except updates.UpdateError as ex:
+                err = str(ex)
+                log(f'update failed: {err}')
+            GLib.idle_add(self._update_installed, rel, err)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_installed(self, rel, err):
+        self._set_updates_enabled(True)
+        if err:
+            self.status.set_text('The update failed. Nothing else was changed.')
+            self._alert('The update failed', err)
+            return False
+        self.status.set_text(f'TableSnap {rel["version"]} is installed. Restart TableSnap to use it.')
+        self._alert(f'TableSnap {rel["version"]} is installed', 'Restart TableSnap now to use the new version?',
+                    ['Later', 'Restart'], lambda choice: choice == 1 and self._restart())
+        return False
+
+    def _restart(self):
+        from .updates import restart_command
+        cmd = restart_command()
+        log(f'restart: {cmd}')
+        if WINDOWS:
+            subprocess.Popen(cmd, creationflags=0x00000008)          # DETACHED_PROCESS
+        else:   # start after this instance is gone (only one TableSnap window runs at a time)
+            subprocess.Popen(['sh', '-c', 'sleep 1; exec "$@"', 'sh', *cmd], start_new_session=True)
+        self.quit()
 
     # ---------------------------------------------------------------- lifecycle
     def do_activate(self):

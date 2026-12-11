@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/Mmario935/tablesnap/releases/latest"><img src="https://img.shields.io/github/v/release/Mmario935/tablesnap?label=version" alt="Latest version"></a>
   <a href="https://github.com/Mmario935/tablesnap/actions/workflows/ci.yml"><img src="https://github.com/Mmario935/tablesnap/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/platform-Linux%20(GNOME)%20%7C%20macOS-6f2dbd" alt="Platforms">
+  <img src="https://img.shields.io/badge/platform-Linux%20(GNOME)%20%7C%20macOS%20%7C%20Windows-6f2dbd" alt="Platforms">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
@@ -27,10 +27,11 @@ Useful when an app, PDF or image shows a table you can't select or copy. TableSn
 | --- | --- |
 | Linux with GNOME (Fedora / Nobara, Wayland and X11) | Supported |
 | macOS 11+ (Apple Silicon and Intel, with Homebrew) | Experimental |
+| Windows 10 / 11 (with MSYS2) | Experimental |
 
 ## Install
 
-Pick a version on the [Releases](https://github.com/Mmario935/tablesnap/releases) page, or clone the latest code:
+Download the latest version from the [Releases](https://github.com/Mmario935/tablesnap/releases) page (`.zip` for Windows, `.tar.gz` for Linux and macOS) and unpack it, or clone the code:
 
 ```sh
 git clone https://github.com/Mmario935/tablesnap.git
@@ -59,9 +60,25 @@ Needs [Homebrew](https://brew.sh). Then:
 ./install.sh
 ```
 
-The installer runs `brew install python gtk4 pygobject3 adwaita-icon-theme tesseract numpy pillow`. The first time, this can take several minutes. For Spanish accents, also run `brew install tesseract-lang` (all languages, large download). It then creates **TableSnap.app** in `~/Applications` and the `tablesnap` command. The first capture asks for **Screen Recording** permission (System Settings → Privacy & Security). On macOS the table is copied as tab-separated text, which Excel, Numbers and Google Sheets split into cells.
+The installer runs `brew install` for the missing packages among `pygobject3 gtk4 adwaita-icon-theme tesseract numpy pillow`. The first time, this can take several minutes. For Spanish accents, also run `brew install tesseract-lang` (all languages, large download). It then creates **TableSnap.app** in `~/Applications` and the `tablesnap` command. The first capture asks for **Screen Recording** permission (System Settings → Privacy & Security). On macOS the table is copied as tab-separated text, which Excel, Numbers and Google Sheets split into cells.
 
-After installing, on either system, you can delete the cloned folder.
+### Windows (experimental)
+
+Open PowerShell in the unpacked folder and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Shortcut "Ctrl+Alt+T"
+```
+
+TableSnap runs on the GTK 4, Python and Tesseract packages of [MSYS2](https://www.msys2.org). The installer:
+1. installs MSYS2 with `winget` if it is missing (in `C:\msys64`), then the MSYS2 packages TableSnap needs, English and Spanish OCR included. The first time, this can take several minutes;
+2. copies the app to `%LOCALAPPDATA%\TableSnap` and adds the `tablesnap` command to your user PATH;
+3. adds **TableSnap** and **TableSnap (from last screenshot)** to the Start menu;
+4. with `-Shortcut`, sets a keyboard shortcut on the Start menu entry. With `-Clipboard`, the shortcut reads your last screenshot instead.
+
+Other options: `-NoDeps` (skip MSYS2 and the packages). To uninstall: `powershell -ExecutionPolicy Bypass -File uninstall.ps1` (add `-Purge` to also delete the cache). MSYS2 is kept.
+
+After installing, on any system, you can delete the unpacked or cloned folder.
 
 ## Usage
 
@@ -72,7 +89,9 @@ After installing, on either system, you can delete the cloned folder.
 
 **macOS:** open **TableSnap** from Spotlight or the Dock, drag over the table, then press **Cmd+V** in your spreadsheet.
 
-**The window:** you can edit any cell before pasting, then press **Copy table**. **Drop 1st column** removes a row-number column. The header buttons take a new capture, open an image file, read an image from the clipboard or show the version (About).
+**Windows:** open **TableSnap** from the Start menu (or press your shortcut), select the table with the snipping overlay, then press **Ctrl+V** in your spreadsheet. If you already took the screenshot with **Win+Shift+S**, use **TableSnap (from last screenshot)**.
+
+**The window:** you can edit any cell before pasting, then press **Copy table**. **Drop 1st column** removes a row-number column. The header buttons take a new capture, open an image file or read an image from the clipboard. The **☰ menu** has **Check for updates…** and **About TableSnap**.
 
 **Command line:**
 - `tablesnap`: take a screenshot of an area and open the table window.
@@ -81,14 +100,19 @@ After installing, on either system, you can delete the cloned folder.
 - `tablesnap --file shot.png --print`: print the table as TSV in the terminal, without a window.
 - `tablesnap --lang eng`: choose the OCR languages. The default is Spanish + English when both are installed. Other languages need their pack, e.g. `sudo dnf install tesseract-langpack-por` (Linux) or `brew install tesseract-lang` (macOS).
 - `tablesnap --version`: print the installed version.
+- `tablesnap --check-update`: check whether a newer version exists (changes nothing).
+- `tablesnap --update`: check, and install the newer version if you answer `y`.
 
 On Linux, Google Sheets and LibreOffice paste the HTML version of the table, and Excel and other apps paste the tab-separated text. Either way, every value lands in its own cell.
 
 ## Update
 
-```sh
-cd tablesnap && git pull && ./install.sh   # or download a newer release and run ./install.sh
-```
+In the app: **☰ menu → Check for updates…**. TableSnap never checks or updates on its own; it only acts when you ask:
+1. it asks GitHub for the latest release and tells you whether there is a newer version, with its changes;
+2. only if you press **Update**, it downloads that release, checks its SHA-256 checksum, and runs the release's installer, the same as a manual install. If new system packages are needed, your system asks for your password;
+3. when it finishes, it asks whether to restart TableSnap now.
+
+From a terminal, `tablesnap --update` does the same and asks `[y/N]` before installing. Copies run from a cloned folder are not updated from the app: use `git pull` and run the installer again.
 
 Changes in each version are listed in [CHANGELOG.md](CHANGELOG.md).
 
@@ -103,10 +127,11 @@ System packages (Tesseract, GTK…) are kept.
 
 ## Troubleshooting
 
-- The log and the last processed image are in `~/.cache/tablesnap/`.
+- The log and the last processed image are in `~/.cache/tablesnap/` (`%USERPROFILE%\.cache\tablesnap` on Windows).
 - Linux: if **New capture** does nothing, take the screenshot with PrtSc, then run `tablesnap --clipboard` or use the paste-image button.
 - macOS: if the capture comes out empty, allow TableSnap in System Settings → Privacy & Security → Screen Recording, then reopen it.
-- "libtesseract not found" or "No tessdata found": run `sudo dnf install tesseract-libs tesseract-langpack-eng` (Linux) or `brew install tesseract` (macOS).
+- Windows: if nothing happens after the snip, the snip may not have reached the clipboard: take it with **Win+Shift+S** and use **TableSnap (from last screenshot)**.
+- "libtesseract not found" or "No tessdata found": run `sudo dnf install tesseract-libs tesseract-langpack-eng` (Linux), `brew install tesseract` (macOS) or the Windows installer again.
 
 ## Development
 
@@ -122,8 +147,9 @@ Run the benchmark before and after any change to the OCR or the table rebuilding
 
 - `tablesnap/ocr.py`: image preprocessing (local-background contrast, row separators, grid-line removal, upscaling to a target text height) and OCR through the system `libtesseract` via ctypes. Low-confidence words and numeric cells are read again on their own.
 - `tablesnap/table.py`: rebuilds rows and columns, and exports TSV and HTML.
-- `tablesnap/app.py`: GTK 4 window, screenshots (xdg-desktop-portal on Linux, `screencapture` on macOS) and clipboard.
-- `data/icons/`: the logo (`tablesnap.png`) and the icons built from it with `python3 tools/make_icons.py`.
+- `tablesnap/app.py`: GTK 4 window, screenshots (xdg-desktop-portal on Linux, `screencapture` on macOS, the snipping overlay on Windows) and clipboard.
+- `tablesnap/updates.py`: update check and install, only on request.
+- `data/icons/`: the logo (`tablesnap.png`) and the icons built from it (PNG, `.icns`, `.ico`) with `python3 tools/make_icons.py`.
 
 ### Releasing a new version
 
@@ -135,7 +161,7 @@ Run the benchmark before and after any change to the OCR or the table rebuilding
 
 - Merged cells or cells with several lines of text may end up in a neighbouring cell. Fix them in the window before copying.
 - Very small text (under about 12 px) can still lose accents or mix up similar characters. Zoom in before taking the screenshot when you can.
-- macOS support is new and less tested than Linux. There is no global keyboard shortcut on macOS yet.
+- macOS and Windows support is new and less tested than Linux. There is no global keyboard shortcut on macOS yet.
 
 ## License
 

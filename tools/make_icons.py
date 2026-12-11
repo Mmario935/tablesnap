@@ -2,7 +2,8 @@
 
     python3 tools/make_icons.py
 
-Writes data/icons/hicolor/<size>/apps/io.github.tablesnap.png (Linux) and data/icons/tablesnap.icns (macOS).
+Writes data/icons/hicolor/<size>/apps/io.github.tablesnap.png (Linux), data/icons/tablesnap.icns (macOS) and
+data/icons/tablesnap.ico (Windows).
 """
 import pathlib
 
@@ -23,6 +24,8 @@ def main():
     big = master.resize((1024, 1024), Image.LANCZOS)
     big.save(ICONS / 'tablesnap.icns', sizes=[(16, 16), (32, 32), (64, 64), (128, 128), (256, 256), (512, 512),
                                                 (1024, 1024)])
+    master.resize((256, 256), Image.LANCZOS).save(ICONS / 'tablesnap.ico', sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
+                                                                                    (64, 64), (128, 128), (256, 256)])
     print('icons written to', ICONS)
 
 

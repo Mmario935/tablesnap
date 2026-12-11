@@ -3,6 +3,24 @@
 All notable changes to TableSnap are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-11
+
+### Added
+- Windows 10/11 support (experimental): `install.ps1` installs MSYS2 (with winget) and the packages TableSnap needs,
+  the app and Start menu entries (optional keyboard shortcut); `uninstall.ps1`. Captures use the Windows snipping overlay.
+- **Check for updates…** in the new ☰ menu, and `tablesnap --check-update` / `--update`. Nothing happens without asking:
+  the app checks only when you click, installs only after you press Update (the download is verified with its
+  SHA-256), and asks before restarting.
+- Releases include a `.zip` (for Windows) and `SHA256SUMS`.
+- Windows icon (`.ico`).
+
+### Changed
+- The installers only install the dependencies that are missing; on Linux, when there is no terminal (update from
+  the app), the password is asked with the desktop's dialog.
+
+### Fixed
+- The `tablesnap` command could run the code of the current folder instead of the installed copy.
+
 ## [0.3.0] - 2026-12-10
 
 Much better recognition of characters and numbers, especially in spreadsheet-style tables.
@@ -43,6 +61,7 @@ on real Excel and Hue screenshots, from 63.9% to 99.6% of cells (with the Spanis
 - First release: screenshot a table on Linux (GNOME) and copy it as rows and columns (HTML + TSV).
 - Per-user installer with `dnf` dependency check, menu entries and optional GNOME shortcut; uninstaller.
 
+[0.4.0]: https://github.com/Mmario935/tablesnap/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Mmario935/tablesnap/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Mmario935/tablesnap/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Mmario935/tablesnap/releases/tag/v0.1.0
