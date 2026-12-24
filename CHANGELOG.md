@@ -3,6 +3,23 @@
 All notable changes to TableSnap are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- The screenshot is shown next to the table (above it when it is wide); a header button hides it.
+- Cells that are probably misread are shown in yellow: low OCR confidence, a value guessed by the numeric fixes, or a
+  word that appears elsewhere in the table with accents (Tesseract is as sure of a letter that lost its accent as of
+  any other, so its confidence alone misses those). On `tools/bench.py`, 64–86% of the marked cells are wrong.
+- **Edit** menu (also on a cell's right-click menu): merge with the cell on the right, split at the cursor, insert or
+  delete a cell shifting the row, delete a row or column, and **Undo**.
+- `tablesnap.read_table()` returns the table and the confidence of every cell.
+
+### Changed
+- Faster: Tesseract stays loaded between readings instead of loading the language (~100 ms for Spanish + English) once
+  or twice per table, and the app loads it while you select the area. The benchmark runs ~30% faster.
+- Text is scaled to 30 px lines before OCR (was 26 px): on three random benchmark sets, 95.2% of cells read right
+  instead of 94.7%.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
