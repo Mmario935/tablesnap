@@ -4,6 +4,7 @@ import ctypes.util
 import glob
 import os
 import sys
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -239,7 +240,7 @@ def prepare(img: Image.Image):
     return g, scale, grid
 
 
-TARGET_LINE_HEIGHT = 26   # px; chosen with tools/bench.py
+TARGET_LINE_HEIGHT = 30   # px; chosen with tools/bench.py on three random sets (26 and 40 px read fewer cells)
 
 
 def text_line_height(g: Image.Image):
@@ -258,6 +259,46 @@ def text_line_height(g: Image.Image):
     return float(np.median(runs)) if runs else 0.0
 
 
+# Loading a language takes ~50 ms (eng) to ~100 ms (spa+eng), so one initialised Tesseract is kept and reused.
+# The lock makes sure two readings never share it at the same time (the app reads in worker threads).
+_engine_lock = threading.RLock()
+_engine = {'lang': None, 'handle': None}
+
+
+def _engine_handle(lang):
+    """The shared Tesseract handle for `lang` (created on first use). Call with _engine_lock held."""
+    import locale
+    # Tesseract expects the C numeric locale; GTK apps switch to the user locale (e.g. es_CL uses decimal commas)
+    locale.setlocale(locale.LC_NUMERIC, 'C')
+    lib = _api()
+    if _engine['lang'] != lang:
+        if _engine['handle']:
+            lib.TessBaseAPIEnd(_engine['handle'])
+            lib.TessBaseAPIDelete(_engine['handle'])
+            _engine.update(lang=None, handle=None)
+        h = lib.TessBaseAPICreate()
+        if lib.TessBaseAPIInit3(h, _tessdata().encode(), lang.encode()) != 0:
+            lib.TessBaseAPIDelete(h)
+            raise RuntimeError(f'Could not load OCR language {lang!r}')
+        lib.TessBaseAPISetVariable(h, b'debug_file', os.devnull.encode())   # no statistics on the terminal
+        _engine.update(lang=lang, handle=h)
+    return _engine['handle']
+
+
+def warm_up(lang):
+    """Load the OCR language ahead of time (e.g. while the user selects the screenshot area)."""
+    try:
+        with _engine_lock:
+            _engine_handle(lang)
+    except Exception:   # reported later, when the table is read
+        pass
+
+
+def _set_image(lib, h, g):
+    lib.TessBaseAPISetImage(h, g.tobytes(), g.width, g.height, 1, g.width)    # Tesseract copies the pixels
+    lib.TessBaseAPISetSourceResolution(h, 300)
+
+
 def _text(lib, ptr):
     txt = ctypes.string_at(ptr).decode('utf-8', 'replace')
     lib.TessDeleteText(ptr)
@@ -271,21 +312,14 @@ def ocr_words(img: Image.Image, lang='eng', psm=6, retry_below=70):
     are read again alone (psm 8, single word), which fixes most of them.
     """
     g, scale, grid = prepare(img)
-    # Tesseract expects the C numeric locale; GTK apps switch to the user locale (e.g. es_CL uses decimal commas)
-    import locale
-    locale.setlocale(locale.LC_NUMERIC, 'C')
     lib = _api()
-    h = lib.TessBaseAPICreate()
     words = []
-    try:
-        if lib.TessBaseAPIInit3(h, _tessdata().encode(), lang.encode()) != 0:
-            raise RuntimeError(f'Could not load OCR language {lang!r}')
-        lib.TessBaseAPISetVariable(h, b'debug_file', os.devnull.encode())   # no statistics on the terminal
-        lib.TessBaseAPISetPageSegMode(h, psm)
+    with _engine_lock:
+        h = _engine_handle(lang)
+        lib.TessBaseAPISetVariable(h, b'tessedit_char_whitelist', b'')
         lib.TessBaseAPISetVariable(h, b'preserve_interword_spaces', b'1')
-        data = g.tobytes()
-        lib.TessBaseAPISetImage(h, data, g.width, g.height, 1, g.width)
-        lib.TessBaseAPISetSourceResolution(h, 300)
+        lib.TessBaseAPISetPageSegMode(h, psm)
+        _set_image(lib, h, g)
         tsv = _text(lib, lib.TessBaseAPIGetTsvText(h, 0))
         raw = []
         for line in tsv.splitlines():
@@ -320,9 +354,6 @@ def ocr_words(img: Image.Image, lang='eng', psm=6, retry_below=70):
                     if (top, bottom) != (t, t + hh):
                         t, hh = top, bottom - top
             words.append(Word(l / scale, t / scale, w / scale, hh / scale, conf, text))
-    finally:
-        lib.TessBaseAPIEnd(h)
-        lib.TessBaseAPIDelete(h)
     grid['prepared'], grid['scale'] = g, scale
     return words, grid
 
@@ -331,34 +362,29 @@ NUMBER_CHARS = b'0123456789.,-+%$()\xe2\x82\xac'     # digits, separators, signs
 
 
 class CellReader:
-    """Reads a box of an already prepared image again (for doubtful cells). Use as a context manager."""
+    """Reads a box of an already prepared image again (for doubtful cells). Use as a context manager: it holds
+    the shared Tesseract engine until the block ends."""
 
     def __init__(self, prepared: Image.Image, scale: float, lang='eng'):
         self.g, self.scale, self.lang, self.h = prepared, scale, lang, None
 
     def __enter__(self):
+        _engine_lock.acquire()
         return self
 
     def __exit__(self, *_):
         if self.h is not None:
-            lib = _api()
-            lib.TessBaseAPIEnd(self.h)
-            lib.TessBaseAPIDelete(self.h)
+            _api().TessBaseAPISetVariable(self.h, b'tessedit_char_whitelist', b'')
             self.h = None
+        _engine_lock.release()
 
     def _handle(self):
         if self.h is None:
-            import locale
-            locale.setlocale(locale.LC_NUMERIC, 'C')
             lib = _api()
-            self.h = lib.TessBaseAPICreate()
-            if lib.TessBaseAPIInit3(self.h, _tessdata().encode(), self.lang.encode()) != 0:
-                raise RuntimeError(f'Could not load OCR language {self.lang!r}')
-            self._data = self.g.tobytes()
-            lib.TessBaseAPISetImage(self.h, self._data, self.g.width, self.g.height, 1, self.g.width)
-            lib.TessBaseAPISetSourceResolution(self.h, 300)
-            lib.TessBaseAPISetVariable(self.h, b'debug_file', os.devnull.encode())
+            self.h = _engine_handle(self.lang)
+            lib.TessBaseAPISetVariable(self.h, b'preserve_interword_spaces', b'0')
             lib.TessBaseAPISetPageSegMode(self.h, 7)        # a single line of text
+            _set_image(lib, self.h, self.g)
         return self.h
 
     def __call__(self, box, numeric=True):

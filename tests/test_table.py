@@ -1,7 +1,8 @@
 import unittest
 
 from tablesnap.ocr import Word
-from tablesnap.table import build_table, fix_numeric_columns, to_html, to_tsv
+from tablesnap.table import (FIXED_CONF, build_table, build_table_conf, doubtful_cells, fix_numeric_columns,
+                             to_html, to_tsv)
 
 
 def w(left, top, text, width=None, height=10, conf=95):
@@ -44,6 +45,35 @@ class NumericFixTest(unittest.TestCase):
     def test_text_column_untouched(self):
         table = [['Oslo'], ['Lima'], ['Bern']]
         self.assertEqual(fix_numeric_columns([r[:] for r in table]), table)
+
+
+class ConfidenceTest(unittest.TestCase):
+    def test_cell_confidence_is_its_least_sure_word(self):
+        words = [w(0, 0, 'Name'), w(100, 0, 'Qty'),
+                 w(0, 20, 'Ana', conf=91), w(25, 20, 'Diaz', conf=62), w(100, 20, '3', conf=88)]
+        table, conf = build_table_conf(words)
+        self.assertEqual(table, [['Name', 'Qty'], ['Ana Diaz', '3']])
+        self.assertEqual(conf, [[95, 95], [62, 88]])
+
+    def test_value_changed_by_numeric_fixes_is_doubtful(self):
+        words = [w(0, 0, 'Qty')] + [w(0, 20 * i, v) for i, v in enumerate(['10', '2O', '7', '15'], 1)]
+        table, conf = build_table_conf(words)
+        self.assertEqual([r[0] for r in table], ['Qty', '10', '20', '7', '15'])
+        self.assertEqual(conf[2][0], FIXED_CONF)
+        self.assertEqual(conf[1][0], 95)
+
+    def test_second_reading_sets_the_confidence(self):
+        words = [w(0, 0, 'Qty')] + [w(0, 20 * i, v, conf=c) for i, (v, c) in
+                                    enumerate([('10', 95), ('12', 95), ('7', 40), ('15', 95)], 1)]
+        table, conf = build_table_conf(words, reread=lambda box, numeric=True: ('71', 93.0))
+        self.assertEqual((table[3][0], conf[3][0]), ('71', 93.0))
+
+    def test_doubtful_cells(self):
+        table = [['Nombre', 'Ciudad'], ['Lucía', 'Lima'], ['Lucia Pérez', 'Lima'], ['', 'Perez']]
+        conf = [[95, 95], [95, 40], [95, 95], [100, 95]]
+        self.assertEqual(doubtful_cells(table, conf), [[False, False], [False, True], [True, False], [False, True]])
+        conf[2][0] = 101                                   # checked by the user: no longer marked
+        self.assertFalse(doubtful_cells(table, conf)[2][0])
 
 
 class ExportTest(unittest.TestCase):

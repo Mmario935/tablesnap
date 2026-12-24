@@ -5,6 +5,7 @@ Works for tables with or without grid lines (e.g. query result grids, dashboards
 """
 import html
 import re
+import unicodedata
 from statistics import median
 
 from .ocr import Word
@@ -193,6 +194,18 @@ def build_table(words, grid=None, reread=None):
     `reread(box, numeric=True) -> (text, conf)` (optional) reads a cell again restricted to number characters;
     it is used for doubtful cells of numeric columns.
     """
+    return build_table_conf(words, grid, reread)[0]
+
+
+FIXED_CONF = 50.0     # confidence given to a value changed by the numeric fixes (shown as doubtful)
+
+
+def build_table_conf(words, grid=None, reread=None):
+    """Like build_table, plus the OCR confidence (0-100) of every cell: (table, conf).
+
+    A cell's confidence is that of its least sure word, or of its second reading. A value changed afterwards
+    by the numeric fixes gets FIXED_CONF, since it was guessed from the rest of the column. Empty cells: 100.
+    """
     cells = build_cells(words, grid)
     # a first or last row made only of dashes or bars is a stray mark at the edge of the screenshot
     dashy = lambda row: all(not c or all(w.text in PLACEHOLDERS or GRID_JUNK.match(w.text) for w in c) for c in row)
@@ -201,9 +214,16 @@ def build_table(words, grid=None, reread=None):
     while cells and dashy(cells[-1]):
         cells = cells[:-1]
     table = [[_clean_cell(cell_text(c)) for c in row] for row in cells]
+    conf = [[min(w.conf for w in c) if c else 100.0 for c in row] for row in cells]
     if reread:
-        _reread_numbers(table, cells, reread)
-    return fix_numeric_columns(table)
+        _reread_numbers(table, cells, reread, conf)
+    before = [list(r) for r in table]
+    table = fix_numeric_columns(table)
+    for i, row in enumerate(table):
+        for j, v in enumerate(row):
+            if v != before[i][j]:
+                conf[i][j] = min(conf[i][j], FIXED_CONF)
+    return table, conf
 
 
 def _numeric_columns(table):
@@ -214,7 +234,7 @@ def _numeric_columns(table):
             yield j
 
 
-def _reread_numbers(table, cells, reread):
+def _reread_numbers(table, cells, reread, confs=None):
     """Read again, with digits only, the cells of numeric columns that do not look like a number or are unsure."""
     for j in _numeric_columns(table):
         for i in range(1, len(table)):      # row 0 is usually the header
@@ -235,6 +255,8 @@ def _reread_numbers(table, cells, reread):
             if not re.search(r'\d', text) and new_conf < 70:
                 continue          # a real word in a numeric column ("Total", "N/A") stays unless clearly a number
             table[i][j] = new
+            if confs is not None:
+                confs[i][j] = new_conf
 
 
 _DIGIT_FIX = str.maketrans({'O': '0', 'o': '0', 'D': '0', 'l': '1', 'I': '1', '|': '1', 'S': '5', 'B': '8'})
@@ -319,6 +341,28 @@ def fix_numeric_columns(table):
                 if fixed:
                     r[j] = fixed
     return table
+
+
+DOUBT_BELOW = 70     # cells read with less confidence are shown as doubtful (chosen with tools/bench.py)
+
+
+def _strip_accents(word):
+    return ''.join(ch for ch in unicodedata.normalize('NFD', word) if unicodedata.category(ch) != 'Mn')
+
+
+def doubtful_cells(table, conf, below=DOUBT_BELOW):
+    """Which cells are probably wrong: low OCR confidence, or a word that appears elsewhere in the table with
+    accents ("Lucia" next to "Lucía"). Tesseract is just as sure of a letter whose accent it lost as of any
+    other, so its confidence cannot catch those.
+
+    On tools/bench.py about 3 of every 4 cells marked are wrong, but not every wrong cell is marked.
+    A confidence above 100 means the user already checked the cell: it is never marked.
+    """
+    words = lambda cell: [w.strip('.,;:()') for w in cell.split()]
+    accented = {_strip_accents(w).lower() for r in table for c in r for w in words(c) if _strip_accents(w) != w}
+    lost_accent = lambda cell: any(w and _strip_accents(w) == w and w.lower() in accented for w in words(cell))
+    return [[bool(v) and k <= 100 and (k < below or lost_accent(v)) for v, k in zip(r, kr)]
+            for r, kr in zip(table, conf)]
 
 
 def to_tsv(table):

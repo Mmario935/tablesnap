@@ -91,7 +91,13 @@ After installing, on any system, you can delete the unpacked or cloned folder.
 
 **Windows:** open **TableSnap** from the Start menu (or press your shortcut), select the table with the snipping overlay, then press **Ctrl+V** in your spreadsheet. If you already took the screenshot with **Win+Shift+S**, use **TableSnap (from last screenshot)**.
 
-**The window:** you can edit any cell before pasting, then press **Copy table**. **Drop 1st column** removes a row-number column. The header buttons take a new capture, open an image file or read an image from the clipboard. The **☰ menu** has **Check for updates…** and **About TableSnap**.
+**The window:**
+- The screenshot is shown next to the table (above it when the image is wide), so you can compare them. The image button hides it.
+- **Cells in yellow may be misread**: OCR was unsure, or the cell has a word that appears elsewhere in the table with accents (`Lucia` next to `Lucía`). Hover for details. Editing a cell clears its mark. Not every mistake is marked, so a quick look over the rest is still worth it.
+- Edit any cell before pasting, then press **Copy table**.
+- **Edit** (or right-click a cell) fixes the structure at the selected cell: merge it with the cell on its right, split it at the cursor, insert or delete a cell (the rest of the row moves right or left), delete the row or the column. **Undo** reverts the last of these edits. After each edit the table is copied again.
+- **Drop 1st column** removes a row-number column.
+- The header buttons take a new capture, open an image file or read an image from the clipboard. The **☰ menu** has **Check for updates…** and **About TableSnap**.
 
 **Command line:**
 - `tablesnap`: take a screenshot of an area and open the table window.
@@ -146,7 +152,8 @@ Run the benchmark before and after any change to the OCR or the table rebuilding
 `tablesnap/ocr.py` was chosen.
 
 - `tablesnap/ocr.py`: image preprocessing (local-background contrast, row separators, grid-line removal, upscaling to a target text height) and OCR through the system `libtesseract` via ctypes. Low-confidence words and numeric cells are read again on their own.
-- `tablesnap/table.py`: rebuilds rows and columns, and exports TSV and HTML.
+- `tablesnap/table.py`: rebuilds rows and columns, marks doubtful cells, and exports TSV and HTML.
+- `tablesnap/edit.py`: the table edits of the window (merge, split, shift cells, delete rows and columns).
 - `tablesnap/app.py`: GTK 4 window, screenshots (xdg-desktop-portal on Linux, `screencapture` on macOS, the snipping overlay on Windows) and clipboard.
 - `tablesnap/updates.py`: update check and install, only on request.
 - `data/icons/`: the logo (`tablesnap.png`) and the icons built from it (PNG, `.icns`, `.ico`) with `python3 tools/make_icons.py`.
@@ -159,7 +166,7 @@ Run the benchmark before and after any change to the OCR or the table rebuilding
 
 ## Limitations
 
-- Merged cells or cells with several lines of text may end up in a neighbouring cell. Fix them in the window before copying.
+- Merged cells or cells with several lines of text may end up in a neighbouring cell. Fix them in the window before copying (**Edit → Merge** / **Split**).
 - Very small text (under about 12 px) can still lose accents or mix up similar characters. Zoom in before taking the screenshot when you can.
 - macOS and Windows support is new and less tested than Linux. There is no global keyboard shortcut on macOS yet.
 

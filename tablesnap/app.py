@@ -15,8 +15,8 @@ gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from . import __version__, image_to_table  # noqa: E402
-from .table import to_html, to_tsv  # noqa: E402
+from . import __version__, edit, read_table  # noqa: E402
+from .table import doubtful_cells, to_html, to_tsv  # noqa: E402
 
 APP_ID = 'io.github.tablesnap'
 WEBSITE = 'https://github.com/Mmario935/tablesnap'
@@ -35,6 +35,7 @@ def log(msg):
 CSS = b"""
 .cell { min-height: 0; padding: 2px 6px; border-radius: 0; font-family: monospace; }
 .header-cell { font-weight: bold; }
+.cell.doubtful { background-color: alpha(#f5c211, 0.38); }
 .status { padding: 6px 10px; }
 """
 
@@ -150,6 +151,17 @@ def windows_screenshot(callback, timeout=90):
     threading.Thread(target=work, daemon=True).start()
 
 
+EDIT_ACTIONS = [
+    ('merge-right', 'Merge with the cell on the right'),
+    ('split-cell', 'Split cell at the cursor (or the last space)'),
+    ('insert-cell', 'Insert empty cell (shift the row right)'),
+    ('delete-cell', 'Delete cell (shift the row left)'),
+    ('delete-row', 'Delete row'),
+    ('delete-column', 'Delete column'),
+]
+EDIT_MENU = [('merge-right', 'split-cell'), ('insert-cell', 'delete-cell'), ('delete-row', 'delete-column')]
+
+
 class TableSnap(Gtk.Application):
     def __init__(self, image=None, lang='eng', keep_screenshot=False, clipboard=False):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
@@ -159,6 +171,10 @@ class TableSnap(Gtk.Application):
         self.clipboard_mode = clipboard
         self.win = None
         self.entries = []
+        self.table, self.conf = [], []     # what the window shows, kept in step with every typed change
+        self.undo_stack = []
+        self.cur = (0, 0)                  # cell the edit actions apply to (last focused or right-clicked)
+        self.image_size = None
 
     # ---------------------------------------------------------------- window
     def _build_window(self):
@@ -172,7 +188,7 @@ class TableSnap(Gtk.Application):
                 theme.add_search_path(d)
         Gtk.Window.set_default_icon_name(APP_ID)
         win = Gtk.ApplicationWindow(application=self, title='TableSnap')
-        win.set_default_size(900, 520)
+        win.set_default_size(1000, 640)
         header = Gtk.HeaderBar()
         win.set_titlebar(header)
 
@@ -190,6 +206,23 @@ class TableSnap(Gtk.Application):
             action = Gio.SimpleAction.new(name, None)
             action.connect('activate', handler)
             self.add_action(action)
+        for name, label in EDIT_ACTIONS:
+            action = Gio.SimpleAction.new(name, None)
+            action.connect('activate', lambda _a, _p, n=name: self._edit(n))
+            action.set_enabled(False)
+            self.add_action(action)
+        self.cell_menu = Gio.Menu()      # the same items in the header menu and in a cell's right-click menu
+        for group in EDIT_MENU:
+            section = Gio.Menu()
+            for name in group:
+                section.append(dict(EDIT_ACTIONS)[name], f'app.{name}')
+            self.cell_menu.append_section(None, section)
+        self.undo_btn = Gtk.Button(icon_name='edit-undo-symbolic', tooltip_text='Undo the last table edit',
+                                   sensitive=False)
+        self.undo_btn.connect('clicked', lambda *_: self._undo())
+        header.pack_start(self.undo_btn)
+        header.pack_start(Gtk.MenuButton(label='Edit', menu_model=self.cell_menu,
+                                         tooltip_text='Edit the table at the selected cell (also with a right click on a cell)'))
         menu = Gio.Menu()
         menu.append('Check for updates\u2026', 'app.check-updates')
         menu.append('About TableSnap', 'app.about')
@@ -202,36 +235,122 @@ class TableSnap(Gtk.Application):
         self.drop_first.connect('toggled', lambda *_: self.copy())
         header.pack_end(self.drop_first)
 
+        self.show_image = Gtk.ToggleButton(icon_name='image-x-generic-symbolic', active=True,
+                                           tooltip_text='Show the screenshot next to the table')
+        self.show_image.connect('toggled', lambda b: self.picture_frame.set_visible(b.get_active()))
+        header.pack_end(self.show_image)
+
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.picture = Gtk.Picture(can_shrink=True)
+        if hasattr(self.picture, 'set_content_fit'):                       # GTK 4.8+
+            self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.picture_frame = Gtk.Box(visible=False, margin_top=4, margin_bottom=4, margin_start=4, margin_end=4)
+        self.picture.set_hexpand(True)
+        self.picture_frame.append(self.picture)
         self.scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-        box.append(self.scroll)
-        self.status = Gtk.Label(xalign=0)
+        self.paned = Gtk.Paned(start_child=self.picture_frame, end_child=self.scroll, vexpand=True,
+                               shrink_start_child=True, shrink_end_child=True)
+        box.append(self.paned)
+        self.status = Gtk.Label(xalign=0, wrap=True)
         self.status.add_css_class('status')
         box.append(self.status)
         win.set_child(box)
         self.win = win
 
-    def _show_table(self, table):
+    def _show_table(self, focus=False):
+        """Draw self.table: one entry per cell, doubtful cells in yellow."""
+        self.table, self.conf = edit.rectangular(self.table, self.conf)
+        doubtful = doubtful_cells(self.table, self.conf)
         grid = Gtk.Grid(column_spacing=0, row_spacing=0)
         self.entries = []
-        for i, row in enumerate(table):
+        for i, row in enumerate(self.table):
             line = []
             for j, val in enumerate(row):
                 e = Gtk.Entry(text=val, has_frame=True)
                 e.add_css_class('cell')
                 if i == 0:
                     e.add_css_class('header-cell')
+                if doubtful[i][j]:
+                    e.add_css_class('doubtful')
+                    e.set_tooltip_text(f'Maybe misread (OCR confidence {self.conf[i][j]:.0f}%): check it. '
+                                       'Editing the cell clears the mark.')
                 e.set_width_chars(max(4, min(28, len(val) + 1)))
+                e.set_extra_menu(self.cell_menu)
+                e.connect('changed', self._cell_changed, i, j)
+                fc = Gtk.EventControllerFocus()
+                fc.connect('enter', lambda _c, i=i, j=j: self._select(i, j))
+                e.add_controller(fc)
+                click = Gtk.GestureClick(button=3, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+                click.connect('pressed', lambda *_a, i=i, j=j: self._select(i, j))
+                e.add_controller(click)
                 grid.attach(e, j, i, 1, 1)
                 line.append(e)
             self.entries.append(line)
         self.scroll.set_child(grid)
+        has_table = bool(self.table and self.table[0])
+        for name, _ in EDIT_ACTIONS:
+            self.lookup_action(name).set_enabled(has_table)
+        self.undo_btn.set_sensitive(bool(self.undo_stack))
+        if has_table:
+            self._select(min(self.cur[0], len(self.table) - 1), min(self.cur[1], len(self.table[0]) - 1))
+            if focus:
+                self.entries[self.cur[0]][self.cur[1]].grab_focus_without_selecting()
+
+    def _select(self, i, j):
+        self.cur = (i, j)
+
+    def _cell_changed(self, entry, i, j):
+        self.table[i][j] = entry.get_text()
+        if entry.has_css_class('doubtful'):          # the user looked at it
+            entry.remove_css_class('doubtful')
+            entry.set_tooltip_text(None)
+            self.conf[i][j] = edit.REVIEWED
+
+    def _edit(self, name):
+        i, j = self.cur
+        if not self.table or i >= len(self.table) or j >= len(self.table[i]):
+            return
+        if name == 'split-cell':
+            result = edit.split_cell(self.table, self.conf, i, j, at=self.entries[i][j].get_position())
+        else:
+            fn = {'merge-right': edit.merge_right, 'insert-cell': edit.insert_cell, 'delete-cell': edit.delete_cell,
+                  'delete-row': lambda t, k, i, j: edit.delete_row(t, k, i),
+                  'delete-column': lambda t, k, i, j: edit.delete_column(t, k, j)}[name]
+            result = fn(self.table, self.conf, i, j)
+        if result is None:
+            self.status.set_text({'merge-right': 'There is no cell on the right to merge with.',
+                                  'split-cell': 'Nothing to split: put the cursor where the cell should be cut.'}[name])
+            return
+        self.undo_stack = self.undo_stack[-49:] + [(self.table, self.conf, self.cur)]
+        self.table, self.conf = result
+        self._show_table(focus=True)
+        self.copy()
+
+    def _undo(self):
+        if self.undo_stack:
+            self.table, self.conf, self.cur = self.undo_stack.pop()
+            self._show_table(focus=True)
+            self.copy()
 
     def _current_table(self):
-        table = [[e.get_text() for e in row] for row in self.entries]
+        table = [list(r) for r in self.table]
         if self.drop_first.get_active():
             table = [r[1:] for r in table]
         return table
+
+    def _show_image(self, png):
+        """Show the screenshot beside the table (above it when the image is wide)."""
+        tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(png))
+        self.picture.set_paintable(tex)
+        self.picture_frame.set_visible(self.show_image.get_active())
+        w, h = tex.get_width(), tex.get_height()
+        win_w, win_h = self.win.get_width() or 1000, self.win.get_height() or 640
+        if w / h > 0.8 * win_w / win_h:     # wide image: on top, as tall as it needs (at most 40% of the window)
+            self.paned.set_orientation(Gtk.Orientation.VERTICAL)
+            self.paned.set_position(int(min(0.4 * win_h, h * min(1.0, win_w / w))) + 12)
+        else:
+            self.paned.set_orientation(Gtk.Orientation.HORIZONTAL)
+            self.paned.set_position(int(min(0.45 * win_w, w * min(1.0, win_h / h))) + 12)
 
     # ---------------------------------------------------------------- actions
     def copy(self):
@@ -249,8 +368,11 @@ class TableSnap(Gtk.Application):
             ok = Gdk.Display.get_default().get_clipboard().set_content(content)
         log(f'copy: {len(table)} rows, set_content={ok}')
         ncol = max(len(r) for r in table)
-        self.status.set_text(f'Copied: {len(table)} rows x {ncol} columns. Paste it in your spreadsheet (Ctrl+V). '
-                             'You can fix cells and copy again.')
+        n_doubt = sum(map(sum, doubtful_cells(self.table, self.conf)))
+        check = (f' {n_doubt} cell{"s" * (n_doubt != 1)} in yellow may be misread (not every mistake is marked).'
+                 if n_doubt else '')
+        self.status.set_text(f'Copied: {len(table)} rows x {ncol} columns. Paste it in your spreadsheet (Ctrl+V).'
+                             f'{check} You can fix cells and copy again.')
 
     def capture(self):
         self.hold()                      # keep running while the window is hidden
@@ -287,7 +409,11 @@ class TableSnap(Gtk.Application):
                 img.load()
                 os.makedirs(CACHE, exist_ok=True)
                 img.save(os.path.join(CACHE, 'last.png'))
-                table = image_to_table(img, lang=self.lang)
+                import io
+                buf = io.BytesIO()
+                img.save(buf, 'PNG')
+                png = buf.getvalue()
+                table, conf = read_table(img, lang=self.lang)
                 with open(os.path.join(CACHE, 'last.tsv'), 'w') as f:
                     f.write(to_tsv(table))
                 log(f'processed {img.size}: {len(table)} rows')
@@ -295,23 +421,26 @@ class TableSnap(Gtk.Application):
             except Exception as ex:  # shown in the status bar
                 import traceback
                 log('ERROR ' + traceback.format_exc())
-                table, err = [], str(ex)
+                table, conf, png, err = [], [], None, str(ex)
             if delete and isinstance(path_or_image, str):
                 try:
                     os.remove(path_or_image)
                 except OSError:
                     pass
-            GLib.idle_add(self._done, table, err)
+            GLib.idle_add(self._done, table, conf, png, err)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _done(self, table, err):
+    def _done(self, table, conf, png, err):
+        if png:
+            self._show_image(png)
         if err:
             self.status.set_text(f'Error: {err}')
         elif not table:
             self.status.set_text('No text found in the image.')
         else:
-            self._show_table(table)
+            self.table, self.conf, self.undo_stack, self.cur = table, conf, [], (0, 0)
+            self._show_table()
             self.copy()
         return False
 
@@ -464,6 +593,9 @@ class TableSnap(Gtk.Application):
     def do_activate(self):
         log(f'activate clipboard_mode={self.clipboard_mode} image={self.first_image}')
         if self.win is None:
+            # load the OCR language now, while the user selects the area: the first reading is then faster
+            from .ocr import warm_up
+            threading.Thread(target=warm_up, args=(self.lang,), daemon=True).start()
             self._build_window()
             if self.first_image:
                 self._process(self.first_image)
