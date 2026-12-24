@@ -3,7 +3,7 @@
 All notable changes to TableSnap are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-24
 
 ### Added
 - The screenshot is shown next to the table (above it when it is wide); a header button hides it.
