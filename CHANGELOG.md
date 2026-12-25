@@ -3,7 +3,36 @@
 All notable changes to TableSnap are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.5.0] - 2026-12-24
+## [Unreleased]
+
+Much better on real spreadsheet screenshots: on three that read badly (a sales report with dotted borders and a
+two-level coloured header, an employee list with filter buttons, a grade sheet with a title and coloured
+columns), correct cells went from 12.8% to 93.4%. On the synthetic benchmark, three random sets went from
+95.2%, 94.9% and 95.3% to 94.9%, 97.1% and 96.1% of cells, and numbers from 98.5–98.8% to 98.9–99.9%.
+
+### Changed
+- Many more misread cells are marked, in two shades. Yellow, probably misread: besides low OCR confidence and
+  lost accents, a cell that does not fit its column (empty where the rest has values, a different format, one
+  digit more or less than the other codes, one character away from a value the column repeats like `$62` among
+  `$68`, or a stray `|`). Pale yellow, worth a look: OCR was not fully sure (confidence 70–85%). On the three
+  real screenshots the marks catch 16 of the 17 remaining mistakes (4 before); on synthetic tables, about 60%
+  (30% before). Hovering a cell says why it is marked.
+- **Edit → Mark cell as checked** clears a cell's mark without editing it.
+
+### Fixed
+- Dotted and dashed grid lines are found and erased (they were read as text and broke the whole table).
+- Grid lines are found as thin ridges in the screenshot itself, so the edge of a coloured fill (a header row) is
+  no longer taken for a line and erased with its text; borders at the very edge of the screenshot are found too.
+- With a full grid, each cell's own fill colour is its background: coloured headers and fills next to white rows
+  no longer leave grey bars over the text.
+- Columns are also split where their values line up (left-aligned text, right-aligned numbers), when a grid line
+  is missing (a coloured column next to a white one) or text cut off by the spreadsheet touches the next column.
+- Merged header cells and titles above the grid keep their text in one cell (the first column, like
+  spreadsheets) instead of being cut where a grid line would continue; lines are erased only where drawn.
+- Filter buttons under or beside spreadsheet headers are no longer read as stray letters.
+- A header below a title row is no longer read again as a number.
+
+
 
 ### Added
 - The screenshot is shown next to the table (above it when it is wide); a header button hides it.

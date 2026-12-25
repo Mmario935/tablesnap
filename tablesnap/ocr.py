@@ -124,12 +124,116 @@ def _group(positions):
     return [tuple(l) for l in lines]
 
 
-def find_grid(ink: np.ndarray):
-    """Detect table grid lines (vertical and horizontal) in a boolean ink map."""
+def _bridge(ink, axis):
+    """Fill gaps of up to 2 px along `axis`, so dotted and dashed lines count as continuous."""
+    out = ink.copy()
+    a, b = [slice(None)] * 2, [slice(None)] * 2
+    a[axis], b[axis] = slice(1, None), slice(None, -1)
+    out[tuple(a)] |= ink[tuple(b)]          # each pixel also takes its neighbours along the line
+    out[tuple(b)] |= ink[tuple(a)]
+    return out
+
+
+def ridges(rgb: np.ndarray, step=25):
+    """(horizontal, vertical) maps of thin lines: pixels that differ, in the same direction, from the pixels
+    2 or 3 px away on both sides (above and below, or left and right).
+
+    A grid line differs from both sides; the edge of a coloured fill differs from one side only, so fills are
+    never mistaken for lines, whatever the colours."""
+    # a border at the very edge of the screenshot has nothing beyond it: pad with the background colour
+    pad = 3
+    bg = np.median(rgb.reshape(-1, 3), axis=0).astype(np.int16)
+    px = np.empty((rgb.shape[0] + 2 * pad, rgb.shape[1] + 2 * pad, 3), np.int16)
+    px[:] = bg
+    px[pad:-pad, pad:-pad] = rgb
+    lum = px.sum(axis=2)
+    out = []
+    for axis in (0, 1):
+        found = np.zeros(lum.shape, bool)
+        n = lum.shape[axis]
+        for k in (2, 3):
+            if n <= 2 * k:
+                continue
+            mid = [slice(None)] * 2
+            mid[axis] = slice(k, n - k)
+            lo, hi = list(mid), list(mid)
+            lo[axis], hi[axis] = slice(0, n - 2 * k), slice(2 * k, n)
+            mid, lo, hi = tuple(mid), tuple(lo), tuple(hi)
+            d_lo = np.abs(px[mid] - px[lo]).max(axis=2)
+            d_hi = np.abs(px[mid] - px[hi]).max(axis=2)
+            same_way = np.sign(lum[mid] - lum[lo]) == np.sign(lum[mid] - lum[hi])
+            found[mid] |= (np.minimum(d_lo, d_hi) > step) & same_way
+        out.append(found[pad:-pad, pad:-pad])
+    return out[0], out[1]
+
+
+def find_grid(ink: np.ndarray, ink_v: np.ndarray = None):
+    """Detect table grid lines (solid, dotted or dashed) in a boolean ink map: horizontal lines in `ink` and
+    vertical lines in `ink_v` (default: the same map)."""
     H, W = ink.shape
-    v = _group(np.nonzero(_runs(ink) >= max(12, 0.5 * H))[0])
-    h = _group(np.nonzero(_runs(ink.T) >= max(12, 0.5 * W))[0])
+    ink_v = ink if ink_v is None else ink_v
+    v = _thin(_group(np.nonzero(_runs(_bridge(ink_v, 0)) >= max(12, 0.5 * H))[0]))
+    h = _thin(_group(np.nonzero(_runs(_bridge(ink, 1).T) >= max(12, 0.5 * W))[0]))
     return {'v': v, 'h': h, 'size': (W, H)}
+
+
+def _extent(drawn, min_len=8, crossings=()):
+    """Where a line is drawn, from the pixels found along it: from its first to its last pixel, skipping only the
+    breaks of a dotted line and the crossings with other lines, plus 2 px at each end."""
+    out = np.zeros(drawn.shape, bool)
+    for a, b in _pieces(drawn, min_len, crossings):
+        out[max(0, a - 2):b + 3] = True
+    return out
+
+
+def _pieces(drawn, min_len=8, crossings=()):
+    """(first, last) positions of the drawn pieces of a line; pieces shorter than `min_len` are text strokes.
+
+    A break of up to 2 px (a dotted line) is skipped, and so is a longer one where another line crosses (the
+    crossing hides the line there). Letter strokes are dropped before joining across crossings, so a letter just
+    past the end of a line is never taken as part of it."""
+    idx = np.nonzero(drawn)[0]
+    if not idx.size:
+        return []
+    cross = np.zeros(drawn.shape[0] + 1, bool)
+    for a, b in crossings:
+        cross[max(0, a - 2):b + 3] = True
+    runs, start = [], idx[0]                  # stretches without breaks over 2 px (dotted lines are one stretch)
+    for prev, cur in zip(idx, idx[1:]):
+        if cur - prev > 3:
+            runs.append([start, prev])
+            start = cur
+    runs.append([start, idx[-1]])
+    pieces = []
+    for a, b in runs:
+        if b - a < min_len and not (cross[a:b + 1].all() and pieces):
+            continue                          # a letter stroke (a stretch inside a crossing is the crossing)
+        if pieces and a - pieces[-1][1] <= 8 and cross[pieces[-1][1] + 1:a].all():
+            pieces[-1][1] = b                 # the same line, hidden for a moment by a crossing line
+        else:
+            pieces.append([a, b])
+    return [(int(a), int(b)) for a, b in pieces if b - a >= min_len]
+
+
+def _erase_line(a, span, along, axis, dark=170, solid=0.7, reach=4):
+    """Erase a line of the text image `a`: the rows (axis 0) or columns (axis 1) in `span`, at the positions
+    `along` where it is drawn, plus the neighbouring rows/columns that are solid ink along it (what is left of
+    a double or thick border). Text is never solid ink along a whole cell, so it is kept."""
+    lo, hi = span
+    view = a if axis == 0 else a.T
+    if not along.any():
+        return
+    view[lo:hi, along] = 255
+    for direction, start in ((-1, lo - 1), (1, hi)):
+        y = start
+        while 0 <= y < view.shape[0] and abs(y - start) < reach and (view[y, along] < dark).mean() >= solid:
+            view[y, along] = 255
+            y += direction
+
+
+def _thin(lines, max_width=7):
+    """Keep lines, not bands: erasing a thick band would erase the text in it (a double border is ~5 px)."""
+    return [l for l in lines if l[1] - l[0] < max_width]
 
 
 def _background_samples(rgb: np.ndarray, window=28):
@@ -201,6 +305,15 @@ def row_separators(rgb: np.ndarray, min_fraction=0.6, step=30):
     return _group(ys)
 
 
+def _text_image(contrast, floor=30):
+    """Contrast map -> dark text on white. Differences below `floor` (background estimation noise) are dropped."""
+    text = np.clip(contrast - floor, 0, None)
+    ink = text[text > 10]
+    strength = max(60.0, float(np.percentile(ink, 90))) if ink.size else 255.0
+    g = 255 - np.clip(text * (255 / strength), 0, 255)
+    return Image.fromarray(g.astype(np.uint8))
+
+
 def normalize(img: Image.Image, floor=30):
     """Return (text image, line ink map, row separators): dark text on white whatever the colours.
 
@@ -211,26 +324,73 @@ def normalize(img: Image.Image, floor=30):
     rgb = np.asarray(img.convert('RGB'))
     seps = row_separators(rgb)
     contrast = contrast_map(rgb, seps)
-    lines = contrast > 25
-    text = np.clip(contrast - floor, 0, None)
-    ink = text[text > 10]
-    strength = max(60.0, float(np.percentile(ink, 90))) if ink.size else 255.0
-    g = 255 - np.clip(text * (255 / strength), 0, 255)
-    return Image.fromarray(g.astype(np.uint8)), lines, seps
+    return _text_image(contrast, floor), contrast > 25, seps
+
+
+def cell_contrast(rgb: np.ndarray, grid, fallback: np.ndarray, uniform=0.4, second_fill=0.3):
+    """Contrast against the background of each grid cell, where the grid has both kinds of lines.
+
+    A spreadsheet cell has one fill colour, so the median colour of its pixels is its exact background: this is
+    more reliable than the local estimate of contrast_map next to coloured headers or fills, which can mix two
+    colours. Cells that are not mostly one colour, or that hold a second fill (a missing grid line between a
+    coloured and a white column), keep `fallback`.
+    """
+    H, W, _ = rgb.shape
+    xs = [0] + [(a + b) // 2 for a, b in grid['v']] + [W]
+    px = rgb.astype(np.int16)
+    hmap = grid.get('ridges_h')
+    out = fallback.copy()
+    for x0, x1 in zip(xs, xs[1:]):
+        lines = list(grid['h'])
+        if hmap is not None and x1 - x0 >= 8:    # lines that cross only this column (merged header cells)
+            lines += _group(np.nonzero(_bridge(hmap[:, x0:x1], 1).mean(axis=1) >= 0.7)[0])
+        ys = [0] + sorted({(a + b) // 2 for a, b in lines}) + [H]
+        for y0, y1 in zip(ys, ys[1:]):
+            if y1 - y0 < 3 or x1 - x0 < 3:
+                continue
+            # the fill colour is measured inside the borders (thick borders would hide it in a small cell)
+            my, mx = min(3, (y1 - y0) // 4), min(3, (x1 - x0) // 4)
+            inner = px[y0 + my:y1 - my, x0 + mx:x1 - mx].reshape(-1, 3)
+            bg = np.median(inner, axis=0)
+            near = np.abs(inner - bg).max(axis=1) < 20
+            if near.mean() < uniform:
+                continue
+            rest = inner[~near]                    # text, or a second fill where a grid line is missing
+            if rest.size and (np.abs(inner - np.median(rest, axis=0)).max(axis=1) < 20).mean() >= second_fill:
+                continue
+            out[y0:y1, x0:x1] = np.abs(px[y0:y1, x0:x1] - bg).max(axis=2)
+    return out
 
 
 def prepare(img: Image.Image):
     """Contrast normalisation, grid-line removal and upscaling for OCR."""
-    g, lines, row_seps = normalize(img)
-    grid = find_grid(lines)
+    g, _, row_seps = normalize(img)
+    rgb = np.asarray(img.convert('RGB'))
+    ridges_h, ridges_v = ridges(rgb)
+    grid = find_grid(ridges_h, ridges_v)
+    grid['ridges_h'] = ridges_h
+    if len(grid['v']) >= 2 and len(grid['h']) >= 2:     # a full grid: each cell's own background
+        g = _text_image(cell_contrast(rgb, grid, contrast_map(rgb, row_seps)))
+    del grid['ridges_h']
     # background colour changes also separate rows (used to split rows, not erased from the image)
     grid['h_sep'] = sorted(set(grid['h']) | set(row_seps))
     if grid['v'] or grid['h']:
+        # erase each line only where it is drawn: a title above the grid must not lose a slice where a line
+        # would continue
         a = np.asarray(g).copy()
+        # a piece of a vertical line is at least about one row tall; shorter ones are letter strokes ("M")
+        hs = [p[0] for p in grid['h']]
+        cell_h = max(8, int(0.6 * float(np.median(np.diff(hs))))) if len(hs) >= 3 else 8
+        grid['v_drawn'] = []
         for x0, x1 in grid['v']:
-            a[:, max(0, x0 - 1):x1 + 2] = 255
+            x0, x1 = max(0, x0 - 1), x1 + 2
+            drawn = ridges_v[:, x0:x1].any(axis=1)
+            pieces = _pieces(drawn, cell_h, grid['h'])
+            grid['v_drawn'].append(pieces)           # where it separates cells (not across merged ones)
+            _erase_line(a, (x0, x1), _extent(drawn, cell_h, grid['h']), axis=1)
         for y0, y1 in grid['h']:
-            a[max(0, y0 - 1):y1 + 2, :] = 255
+            y0, y1 = max(0, y0 - 1), y1 + 2
+            _erase_line(a, (y0, y1), _extent(ridges_h[y0:y1].any(axis=0), crossings=grid['v']), axis=0)
         g = Image.fromarray(a)
     # Tesseract reads best when lines of text are about TARGET_LINE_HEIGHT px tall: scale to that
     h = text_line_height(g)

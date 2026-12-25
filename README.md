@@ -93,7 +93,9 @@ After installing, on any system, you can delete the unpacked or cloned folder.
 
 **The window:**
 - The screenshot is shown next to the table (above it when the image is wide), so you can compare them. The image button hides it.
-- **Cells in yellow may be misread**: OCR was unsure, or the cell has a word that appears elsewhere in the table with accents (`Lucia` next to `Lucía`). Hover for details. Editing a cell clears its mark. Not every mistake is marked, so a quick look over the rest is still worth it.
+- **Cells in yellow are probably misread**: OCR was unsure, or the cell does not fit the rest of its column: it is empty where every other row has a value, its format differs (`N 7687` among `N-7690`), it has one digit more or less than the other codes, it is one character away from a value the column repeats (`$62` among `$68`), it has no letter or digit (`|`), or one of its words appears elsewhere with accents (`Lucia` next to `Lucía`).
+- **Cells in pale yellow are worth a look**: OCR was not fully sure. Many are right, but a good share of the mistakes are only caught here.
+- Hover a marked cell to see why. Editing it, or **Edit → Mark cell as checked**, clears the mark. On real spreadsheet screenshots the two shades together catch about 9 of every 10 mistakes, so a quick look over the rest is still worth it.
 - Edit any cell before pasting, then press **Copy table**.
 - **Edit** (or right-click a cell) fixes the structure at the selected cell: merge it with the cell on its right, split it at the cursor, insert or delete a cell (the rest of the row moves right or left), delete the row or the column. **Undo** reverts the last of these edits. After each edit the table is copied again.
 - **Drop 1st column** removes a row-number column.

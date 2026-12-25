@@ -16,7 +16,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from . import __version__, edit, read_table  # noqa: E402
-from .table import doubtful_cells, to_html, to_tsv  # noqa: E402
+from .table import LIKELY, MAYBE, doubt_levels, to_html, to_tsv  # noqa: E402
 
 APP_ID = 'io.github.tablesnap'
 WEBSITE = 'https://github.com/Mmario935/tablesnap'
@@ -35,7 +35,8 @@ def log(msg):
 CSS = b"""
 .cell { min-height: 0; padding: 2px 6px; border-radius: 0; font-family: monospace; }
 .header-cell { font-weight: bold; }
-.cell.doubtful { background-color: alpha(#f5c211, 0.38); }
+.cell.doubtful { background-color: alpha(#f5c211, 0.45); }
+.cell.maybe { background-color: alpha(#f5c211, 0.16); }
 .status { padding: 6px 10px; }
 """
 
@@ -152,6 +153,7 @@ def windows_screenshot(callback, timeout=90):
 
 
 EDIT_ACTIONS = [
+    ('mark-checked', 'Mark cell as checked'),
     ('merge-right', 'Merge with the cell on the right'),
     ('split-cell', 'Split cell at the cursor (or the last space)'),
     ('insert-cell', 'Insert empty cell (shift the row right)'),
@@ -159,7 +161,8 @@ EDIT_ACTIONS = [
     ('delete-row', 'Delete row'),
     ('delete-column', 'Delete column'),
 ]
-EDIT_MENU = [('merge-right', 'split-cell'), ('insert-cell', 'delete-cell'), ('delete-row', 'delete-column')]
+EDIT_MENU = [('mark-checked',), ('merge-right', 'split-cell'), ('insert-cell', 'delete-cell'),
+             ('delete-row', 'delete-column')]
 
 
 class TableSnap(Gtk.Application):
@@ -258,9 +261,9 @@ class TableSnap(Gtk.Application):
         self.win = win
 
     def _show_table(self, focus=False):
-        """Draw self.table: one entry per cell, doubtful cells in yellow."""
+        """Draw self.table: one entry per cell; probably misread cells in yellow, worth-a-look ones in pale yellow."""
         self.table, self.conf = edit.rectangular(self.table, self.conf)
-        doubtful = doubtful_cells(self.table, self.conf)
+        levels = doubt_levels(self.table, self.conf)
         grid = Gtk.Grid(column_spacing=0, row_spacing=0)
         self.entries = []
         for i, row in enumerate(self.table):
@@ -270,10 +273,11 @@ class TableSnap(Gtk.Application):
                 e.add_css_class('cell')
                 if i == 0:
                     e.add_css_class('header-cell')
-                if doubtful[i][j]:
-                    e.add_css_class('doubtful')
-                    e.set_tooltip_text(f'Maybe misread (OCR confidence {self.conf[i][j]:.0f}%): check it. '
-                                       'Editing the cell clears the mark.')
+                level, why = levels[i][j]
+                if level:
+                    e.add_css_class('doubtful' if level == LIKELY else 'maybe')
+                    e.set_tooltip_text(('Probably misread: ' if level == LIKELY else 'Worth a look: ') + why +
+                                       '\nEditing the cell, or Edit → Mark cell as checked, clears the mark.')
                 e.set_width_chars(max(4, min(28, len(val) + 1)))
                 e.set_extra_menu(self.cell_menu)
                 e.connect('changed', self._cell_changed, i, j)
@@ -301,14 +305,22 @@ class TableSnap(Gtk.Application):
 
     def _cell_changed(self, entry, i, j):
         self.table[i][j] = entry.get_text()
-        if entry.has_css_class('doubtful'):          # the user looked at it
+        self._mark_checked(i, j)                     # the user looked at it
+
+    def _mark_checked(self, i, j):
+        entry = self.entries[i][j]
+        if entry.has_css_class('doubtful') or entry.has_css_class('maybe'):
             entry.remove_css_class('doubtful')
+            entry.remove_css_class('maybe')
             entry.set_tooltip_text(None)
-            self.conf[i][j] = edit.REVIEWED
+        self.conf[i][j] = edit.REVIEWED
 
     def _edit(self, name):
         i, j = self.cur
         if not self.table or i >= len(self.table) or j >= len(self.table[i]):
+            return
+        if name == 'mark-checked':
+            self._mark_checked(i, j)
             return
         if name == 'split-cell':
             result = edit.split_cell(self.table, self.conf, i, j, at=self.entries[i][j].get_position())
@@ -368,9 +380,10 @@ class TableSnap(Gtk.Application):
             ok = Gdk.Display.get_default().get_clipboard().set_content(content)
         log(f'copy: {len(table)} rows, set_content={ok}')
         ncol = max(len(r) for r in table)
-        n_doubt = sum(map(sum, doubtful_cells(self.table, self.conf)))
-        check = (f' {n_doubt} cell{"s" * (n_doubt != 1)} in yellow may be misread (not every mistake is marked).'
-                 if n_doubt else '')
+        levels = [lv for row in doubt_levels(self.table, self.conf) for lv, _ in row]
+        likely, maybe = levels.count(LIKELY), levels.count(MAYBE)
+        parts = [f'{likely} in yellow probably misread'] * bool(likely) + [f'{maybe} in pale yellow worth a look'] * bool(maybe)
+        check = f' Check the marked cells: {" and ".join(parts)}.' if parts else ''
         self.status.set_text(f'Copied: {len(table)} rows x {ncol} columns. Paste it in your spreadsheet (Ctrl+V).'
                              f'{check} You can fix cells and copy again.')
 
