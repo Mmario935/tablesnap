@@ -1,8 +1,8 @@
 import unittest
 
 from tablesnap.ocr import Word
-from tablesnap.table import (FIXED_CONF, build_table, build_table_conf, doubtful_cells, fix_numeric_columns,
-                             to_html, to_tsv)
+from tablesnap.table import (FIXED_CONF, LIKELY, MAYBE, build_table, build_table_conf, doubt_levels, doubtful_cells,
+                             fix_numeric_columns, to_html, to_tsv)
 
 
 def w(left, top, text, width=None, height=10, conf=95):
@@ -74,6 +74,56 @@ class ConfidenceTest(unittest.TestCase):
         self.assertEqual(doubtful_cells(table, conf), [[False, False], [False, True], [True, False], [False, True]])
         conf[2][0] = 101                                   # checked by the user: no longer marked
         self.assertFalse(doubtful_cells(table, conf)[2][0])
+
+
+class DoubtSignalsTest(unittest.TestCase):
+    """The rest of the table shows mistakes that OCR confidence misses."""
+    def levels(self, table, conf=None):
+        conf = conf or [[95] * len(r) for r in table]
+        return [[lv for lv, _ in r] for r in doubt_levels(table, conf)]
+
+    SALES = [['Fecha', 'Folio', 'Precio', 'RFC'],
+             ['02/08/2023', 'N-7687', '$68', '81274983'],
+             ['02/08/2023', 'N-7688', '$68', '74893744'],
+             ['03/08/2023', 'N-7689', '$68', '97453725'],
+             ['03/08/2023', 'N-7690', '$68', '82346933'],
+             ['03/08/2023', 'N-7691', '$68', '67342425'],
+             ['03/08/2023', 'N-7692', '$68', '89735432'],
+             ['04/08/2023', 'N-7693', '$68', '32524554'],
+             ['04/08/2023', 'N-7694', '$68', '24856222']]
+
+    def test_clean_table_has_no_marks(self):
+        self.assertEqual(self.levels(self.SALES), [[0] * 4] * 9)
+
+    def test_each_signal(self):
+        t = [list(r) for r in self.SALES]
+        t[1][0] = ''              # lost value in a full column
+        t[2][1] = 'N 7688'        # format differs from the column
+        t[3][2] = '$62'           # one character away from the value the column repeats
+        t[4][3] = '823469330'     # one digit too many for the column's codes
+        t[5][1] = '|'             # a border mark
+        got = self.levels(t)
+        for i, j in ((1, 0), (2, 1), (3, 2), (4, 3), (5, 1)):
+            self.assertEqual(got[i][j], LIKELY, (i, j, t[i][j]))
+        self.assertEqual(sum(map(sum, got)), 5 * LIKELY)
+
+    def test_middling_confidence_is_worth_a_look(self):
+        conf = [[95] * 4 for _ in self.SALES]
+        conf[2][3], conf[3][3] = 80, 60
+        got = self.levels(self.SALES, conf)
+        self.assertEqual((got[2][3], got[3][3]), (MAYBE, LIKELY))
+
+    def test_titles_headers_and_optional_columns_are_not_compared(self):
+        t = [['NOTAS', '', '', ''], ['Nombre', 'Nota 1', 'Nota 2', 'Obs.']] + \
+            [[n, a, b, ''] for n, a, b in (('Luis', '10', '12'), ('Ana', '11', '15'), ('Juan', '8', '20'), ('Eva', '9', '17.5'))]
+        self.assertEqual(self.levels(t), [[0] * 4] * 6)
+
+    def test_checked_cells_are_never_marked(self):
+        t = [list(r) for r in self.SALES]
+        t[3][2] = '$62'
+        conf = [[95] * 4 for _ in t]
+        conf[3][2] = 101
+        self.assertEqual(self.levels(t, conf)[3][2], 0)
 
 
 class ExportTest(unittest.TestCase):
