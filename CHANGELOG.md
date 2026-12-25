@@ -3,7 +3,7 @@
 All notable changes to TableSnap are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-24
 
 Much better on real spreadsheet screenshots: on three that read badly (a sales report with dotted borders and a
 two-level coloured header, an employee list with filter buttons, a grade sheet with a title and coloured
@@ -32,7 +32,7 @@ columns), correct cells went from 12.8% to 93.4%. On the synthetic benchmark, th
 - Filter buttons under or beside spreadsheet headers are no longer read as stray letters.
 - A header below a title row is no longer read again as a number.
 
-
+## [0.5.0] - 2026-12-24
 
 ### Added
 - The screenshot is shown next to the table (above it when it is wide); a header button hides it.
@@ -107,6 +107,8 @@ on real Excel and Hue screenshots, from 63.9% to 99.6% of cells (with the Spanis
 - First release: screenshot a table on Linux (GNOME) and copy it as rows and columns (HTML + TSV).
 - Per-user installer with `dnf` dependency check, menu entries and optional GNOME shortcut; uninstaller.
 
+[0.6.0]: https://github.com/Mmario935/tablesnap/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/Mmario935/tablesnap/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Mmario935/tablesnap/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Mmario935/tablesnap/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Mmario935/tablesnap/compare/v0.1.0...v0.2.0

@@ -4,7 +4,7 @@ from PIL import Image
 from .ocr import CellReader, ocr_words
 from .table import build_table_conf, to_html, to_tsv
 
-__version__ = '0.5.0'
+__version__ = '0.6.0'
 
 
 def read_table(img: Image.Image, lang=None):
